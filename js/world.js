@@ -29,6 +29,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   const beds = [];
   const sprinklers = [];
   const lights = [];
+  const cameraOccluders = [];
 
   const shadowMapSize = quality === 'low' ? 1024 : 2048;
 
@@ -111,7 +112,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   // --------------------------------------------------------------------------
   const floorMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(26, 20),
-    new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.42, metalness: 0.04 })
+    new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.78, metalness: 0.04 })
   );
   floorMesh.rotation.x = -Math.PI / 2;
   floorMesh.receiveShadow = true;
@@ -161,12 +162,15 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
     }
   }
 
-  function addStaticBox(w, h, d, x, y, z, mat = wallMat, castShadow = true) {
+  function addStaticBox(w, h, d, x, y, z, mat = wallMat, castShadow = true, isOccluder = true) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     mesh.position.set(x, y, z);
     mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     scene.add(mesh);
+    if (isOccluder) {
+      cameraOccluders.push(mesh);
+    }
 
     const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x, y, z));
     world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setFriction(0.6), body);
@@ -239,53 +243,48 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   addStaticBox(4.8, 2.6, 0.22, -8.8, 1.3, 3.8, wallMat);        // Pantry partial divider
 
   // --------------------------------------------------------------------------
-  // 8F Ward Room Partitions (~2.3m high, warm wood trim + frosted upper glass,
-  // wide open doorways >= 2.6m wide, NO closed doors!) & Open Privacy Curtains
+  // 8F Ward Room Half-Partitions (clean low half-walls <= 1.35m total height,
+  // NO overhead top-bars, lintels, or high beams!) & Open Privacy Curtains
   // --------------------------------------------------------------------------
   const frostedGlassMat = new THREE.MeshStandardMaterial({
     color: 0xe0f2fe,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.36,
     roughness: 0.25,
     metalness: 0.05
   });
 
   function addWardPartition(w, d, x, z) {
-    // Lower solid wall (1.45m) with physics collider (2.3m total height)
-    const lower = new THREE.Mesh(new THREE.BoxGeometry(w, 1.45, d), wallMat);
-    lower.position.set(x, 0.725, z);
+    // Clean solid half-wall base (1.02m)
+    const lower = new THREE.Mesh(new THREE.BoxGeometry(w, 1.02, d), wallMat);
+    lower.position.set(x, 0.51, z);
     lower.castShadow = true;
     lower.receiveShadow = true;
     scene.add(lower);
+    cameraOccluders.push(lower);
 
     // Wainscoting & dark kickplate on both sides
-    const ws = new THREE.Mesh(new THREE.BoxGeometry(w + 0.01, 0.9, d + 0.02), wainscotMat);
-    ws.position.set(x, 0.45, z);
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(w + 0.01, 0.86, d + 0.02), wainscotMat);
+    ws.position.set(x, 0.43, z);
     ws.receiveShadow = true;
     scene.add(ws);
     const bb = new THREE.Mesh(new THREE.BoxGeometry(w + 0.01, 0.12, d + 0.03), baseboardMat);
     bb.position.set(x, 0.06, z);
     scene.add(bb);
 
-    // Warm wood trim band at 1.45m
-    const midTrim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.07, d + 0.04), woodTrimMat);
-    midTrim.position.set(x, 1.46, z);
+    // Slim wood sill trim at 1.035m
+    const midTrim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.03, 0.03, d + 0.03), woodTrimMat);
+    midTrim.position.set(x, 1.035, z);
     scene.add(midTrim);
 
-    // Frosted upper glass strip (1.50m .. 2.22m)
-    const glass = new THREE.Mesh(new THREE.BoxGeometry(w, 0.72, Math.max(0.04, d * 0.35)), frostedGlassMat);
-    glass.position.set(x, 1.86, z);
+    // Low frameless glass strip (1.05m .. 1.35m, total height strictly <= 1.35m)
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(w, 0.30, Math.max(0.04, d * 0.35)), frostedGlassMat);
+    glass.position.set(x, 1.20, z);
     scene.add(glass);
 
-    // Warm wood top cap at 2.26m
-    const topCap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.07, d + 0.04), woodTrimMat);
-    topCap.position.set(x, 2.26, z);
-    topCap.castShadow = true;
-    scene.add(topCap);
-
     // Static collider for partition
-    const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x, 1.15, z));
-    world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, 1.15, d / 2).setFriction(0.6), body);
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x, 0.675, z));
+    world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, 0.675, d / 2).setFriction(0.6), body);
   }
 
   // North 8F Ward bay partitions (z = -3.3) with two wide open doorways (3.2m & 3.4m wide)
@@ -674,19 +673,31 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   createChartCart(-0.4, 0.8);
   createChartCart(-4.6, 1.8);
 
-  // Context Interactable: Nursing Station Drawer
-  const drawerMarker = new THREE.Mesh(
-    new THREE.BoxGeometry(0.5, 0.35, 0.18),
-    new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.4 })
+  // Context Interactable: Nursing Station Drawer (flush-mounted drawer front + handle)
+  const drawerGroup = new THREE.Group();
+  const drawerFront = new THREE.Mesh(
+    new THREE.BoxGeometry(0.025, 0.30, 0.56),
+    new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.55 })
   );
-  drawerMarker.position.set(-2.6, 0.65, 1.4);
-  scene.add(drawerMarker);
+  const drawerRecess = new THREE.Mesh(
+    new THREE.BoxGeometry(0.015, 0.25, 0.50),
+    new THREE.MeshStandardMaterial({ color: 0x4a2e16, roughness: 0.65 })
+  );
+  drawerRecess.position.set(0.012, 0, 0);
+  const drawerHandle = new THREE.Mesh(
+    new THREE.BoxGeometry(0.028, 0.028, 0.16),
+    metalMat
+  );
+  drawerHandle.position.set(0.026, 0.04, 0);
+  drawerGroup.add(drawerFront, drawerRecess, drawerHandle);
+  drawerGroup.position.set(-2.668, 0.68, 1.4);
+  scene.add(drawerGroup);
   interactables.push({
     id: 'ctx_drawer',
     type: 'drawer',
     label: '翻亂護理站抽屜',
     pos: new THREE.Vector3(-2.1, 0, 1.4),
-    mesh: drawerMarker,
+    mesh: drawerGroup,
     used: false,
     cooldown: 0,
     targetProp: null
@@ -764,6 +775,21 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
     plaque.position.set(0, 0.76, -0.99);
     bedGroup.add(plaque);
 
+    // Telescopic hydraulic pillar between base frame (top ~0.29) and deck underside
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1, 12), darkMetalMat);
+    pillar.position.set(0, 0.27, 0);
+    pillar.scale.y = 0.14;
+    pillar.castShadow = true;
+    pillar.receiveShadow = true;
+    bedGroup.add(pillar);
+
+    const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 1, 12), metalMat);
+    piston.position.set(0, 0.35, 0);
+    piston.scale.y = 0.17;
+    piston.castShadow = true;
+    piston.receiveShadow = true;
+    bedGroup.add(piston);
+
     bedGroup.add(deck);
     scene.add(bedGroup);
 
@@ -779,10 +805,18 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
 
     const bedObj = {
       id: `bed_${idx + 1}`,
+      index: idx,
+      bedCode,
+      rot: cfg.rot,
       group: bedGroup,
       deck,
+      pillar,
+      piston,
+      blanket,
       raised: false,
-      targetY: 0.45
+      targetY: 0.45,
+      raisedAt: null,
+      settleTimer: 0
     };
     beds.push(bedObj);
 
@@ -926,7 +960,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   scene.add(wb);
 
   // Conference Table (static)
-  addStaticBox(3.4, 0.76, 1.5, -8.8, 0.38, -6.8, accentWallMat);
+  addStaticBox(3.4, 0.76, 1.5, -8.8, 0.38, -6.8, accentWallMat, true, false);
 
   // Projector on conference table (dynamic)
   const proj = new THREE.Mesh(
@@ -1200,10 +1234,48 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       }
     }
 
+    const bedNow = performance.now();
+    const smoothstep = (t) => t * t * (3 - 2 * t);
+
     for (const bed of beds) {
-      const diff = bed.targetY - bed.deck.position.y;
-      if (Math.abs(diff) > 0.005) {
-        bed.deck.position.y += diff * Math.min(1, dt * 5);
+      if (bed.raisedAt != null) {
+        const elapsed = Math.max(0, (bedNow - bed.raisedAt) / 1000);
+        if (elapsed < 0.28) {
+          const u = smoothstep(elapsed / 0.28);
+          bed.deck.position.y = 0.45 + (1.07 - 0.45) * u;
+          bed.deck.rotation.z = 0.14 * u;
+        } else if (elapsed < 0.42) {
+          bed.deck.position.y = 1.07;
+          bed.deck.rotation.z = 0.14;
+        } else if (elapsed < 0.95) {
+          const u = smoothstep((elapsed - 0.42) / (0.95 - 0.42));
+          bed.deck.position.y = 1.07 + (0.45 - 1.07) * u;
+          bed.deck.rotation.z = 0.14 * (1 - u);
+        } else {
+          bed.deck.position.y = 0.45;
+          bed.deck.rotation.z = 0;
+          bed.raised = false;
+          bed.targetY = 0.45;
+          bed.settleTimer = 0;
+          bed.raisedAt = null;
+        }
+      } else {
+        bed.deck.position.y = 0.45;
+        bed.deck.rotation.z = 0;
+      }
+
+      if (bed.pillar && bed.piston) {
+        const baseBottomY = 0.2;
+        const topY = bed.deck.position.y - 0.02;
+        const totalSpan = Math.max(0.12, topY - baseBottomY);
+        const sleeveH = Math.max(0.14, totalSpan * 0.58);
+        bed.pillar.scale.y = sleeveH;
+        bed.pillar.position.y = baseBottomY + sleeveH * 0.5;
+
+        const pistonBottom = baseBottomY + sleeveH * 0.45;
+        const pistonH = Math.max(0.08, topY - pistonBottom);
+        bed.piston.scale.y = pistonH;
+        bed.piston.position.y = pistonBottom + pistonH * 0.5;
       }
     }
   }
@@ -1214,6 +1286,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
     beds,
     sprinklers,
     lights,
+    cameraOccluders,
     floorY: 0,
     navBounds: WARD_BOUNDS,
     updateWorld

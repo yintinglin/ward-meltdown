@@ -410,55 +410,8 @@ function buildClipboard(s) {
   return cb;
 }
 
-function attachAttendingLongCoat(group, bones) {
-  // Tailored knee-length white coat skirt (長白袍) + dark lower dress pants
-  // attached directly to the upright character root group (NOT rotated Bip01 Pelvis)
-  const coatGroup = new THREE.Group();
-  const whiteCoatMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    roughness: 0.62,
-    metalness: 0.03,
-    side: THREE.DoubleSide
-  });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    roughness: 0.68
-  });
-
-  // Wrap-around knee-length lower coat skirt hanging vertically from waist (~y=0.98) to knee (~y=0.52)
-  const skirtGeo = new THREE.CylinderGeometry(0.18, 0.215, 0.46, 20, 1, true, Math.PI * 0.16, Math.PI * 1.68);
-  const skirt = new THREE.Mesh(skirtGeo, whiteCoatMat);
-  skirt.position.set(0, 0.75, -0.01);
-  skirt.castShadow = true;
-  coatGroup.add(skirt);
-
-  // Back belt tab (classic attending white coat detail visible from behind)
-  const beltTab = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.036, 0.016), trimMat);
-  beltTab.position.set(0, 0.95, -0.178);
-  coatGroup.add(beltTab);
-
-  // Two side pockets on coat skirt
-  const pocketGeo = new THREE.BoxGeometry(0.018, 0.11, 0.10);
-  const lPocket = new THREE.Mesh(pocketGeo, trimMat);
-  lPocket.position.set(-0.19, 0.80, 0.02);
-  const rPocket = new THREE.Mesh(pocketGeo, trimMat);
-  rPocket.position.set(0.19, 0.80, 0.02);
-  coatGroup.add(lPocket, rPocket);
-
-  // Dark navy trousers below the knee hem (~y=0.10..0.54)
-  const pantMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72 });
-  const legGeo = new THREE.CylinderGeometry(0.068, 0.054, 0.44, 12);
-  const lLeg = new THREE.Mesh(legGeo, pantMat);
-  lLeg.position.set(-0.095, 0.32, 0);
-  lLeg.castShadow = true;
-  const rLeg = new THREE.Mesh(legGeo, pantMat);
-  rLeg.position.set(0.095, 0.32, 0);
-  rLeg.castShadow = true;
-  coatGroup.add(lLeg, rLeg);
-
-  group.add(coatGroup);
-
-  // Crisp ID badge on upper left coat chest
+function attachAttendingAccessories(group, bones) {
+  // Crisp ID badge on upper left coat chest (Rocketbox Medical_Male_01 already has a skinned white coat)
   const spineAnchor = bones.spine1 || bones.spine;
   if (spineAnchor) {
     const s = getInverseAnchorScale(spineAnchor);
@@ -477,6 +430,61 @@ function attachAttendingLongCoat(group, bones) {
     badge.position.set(-0.085 * s, 0.14 * s, 0.125 * s);
     spineAnchor.add(badge);
   }
+
+  // Zero-clipping 3D stethoscope in upright root space, sitting cleanly OUTSIDE collar & lapels
+  const steth = new THREE.Group();
+  const tubeMat = new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.42, metalness: 0.15 });
+  const metalMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.88 });
+
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.085, 1.24, 0.155),
+    new THREE.Vector3(-0.098, 1.38, 0.115),
+    new THREE.Vector3(-0.105, 1.49, 0.02),
+    new THREE.Vector3(-0.065, 1.48, -0.075),
+    new THREE.Vector3(0, 1.47, -0.095),
+    new THREE.Vector3(0.065, 1.48, -0.075),
+    new THREE.Vector3(0.105, 1.49, 0.02),
+    new THREE.Vector3(0.098, 1.38, 0.115),
+    new THREE.Vector3(0.085, 1.24, 0.155)
+  ]);
+  const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 36, 0.0085, 10, false), tubeMat);
+  tube.castShadow = true;
+  steth.add(tube);
+
+  // Gleaming silver dual-head chestpiece on right front coat chest
+  const chestMain = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.014, 16), metalMat);
+  chestMain.rotation.x = Math.PI * 0.5;
+  chestMain.position.set(0.085, 1.20, 0.165);
+  chestMain.castShadow = true;
+  const chestBell = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.017, 0.01, 14), metalMat);
+  chestBell.rotation.x = Math.PI * 0.5;
+  chestBell.position.set(0.085, 1.20, 0.174);
+  const chestStem = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.04, 8), metalMat);
+  chestStem.position.set(0.085, 1.225, 0.16);
+  steth.add(chestMain, chestBell, chestStem);
+
+  // Silver earpieces on left front
+  const earGroup = new THREE.Group();
+  earGroup.position.set(-0.085, 1.22, 0.162);
+  const earY = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.007, 0.036, 8), metalMat);
+  const lTip = new THREE.Mesh(new THREE.SphereGeometry(0.01, 10, 10), metalMat);
+  lTip.position.set(-0.014, -0.018, 0.004);
+  const rTip = new THREE.Mesh(new THREE.SphereGeometry(0.01, 10, 10), metalMat);
+  rTip.position.set(0.014, -0.018, 0.004);
+  earGroup.add(earY, lTip, rTip);
+  steth.add(earGroup);
+
+  group.add(steth);
+  group.userData.stethoscope = steth;
+
+  const neckBone = bones.neck || bones.spine1;
+  if (neckBone) {
+    group.updateMatrixWorld(true);
+    const neckLocal = new THREE.Vector3();
+    neckBone.getWorldPosition(neckLocal);
+    group.worldToLocal(neckLocal);
+    group.userData.stethRestNeck = neckLocal;
+  }
 }
 
 function attachRoleAccessories(group, bones, key, roleId, variant = null) {
@@ -485,31 +493,7 @@ function attachRoleAccessories(group, bones, key, roleId, variant = null) {
   const handAnchor = bones.rHand || bones.rForearm || null;
 
   if (key === 'attending') {
-    attachAttendingLongCoat(group, bones);
-
-    const ns = getInverseAnchorScale(neckAnchor);
-    // Prominent 3D stethoscope draped around collar/neck (visible from behind & side)
-    const steth = new THREE.Group();
-    const tubeMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.2 });
-    const metalMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.88 });
-
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.015, 8, 22, Math.PI * 1.65), tubeMat);
-    collar.rotation.x = Math.PI * 0.45;
-    collar.rotation.z = -Math.PI * 0.32;
-    collar.position.set(0, -0.015, 0.015);
-    steth.add(collar);
-
-    const drop = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.18, 8), tubeMat);
-    drop.position.set(0.045, -0.105, 0.118);
-    steth.add(drop);
-
-    const chestpiece = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.016, 14), metalMat);
-    chestpiece.rotation.x = Math.PI * 0.5;
-    chestpiece.position.set(0.045, -0.195, 0.124);
-    steth.add(chestpiece);
-
-    steth.scale.setScalar(ns);
-    neckAnchor.add(steth);
+    attachAttendingAccessories(group, bones);
 
     // Sleek glasses on attending physician
     const hs = getInverseAnchorScale(headAnchor);
@@ -517,12 +501,6 @@ function attachRoleAccessories(group, bones, key, roleId, variant = null) {
   }
 
   if (key === 'resident' || key === 'junior') {
-    const ns = getInverseAnchorScale(neckAnchor);
-    neckAnchor.add(buildLanyard(ns, key === 'resident' ? 0x0d9488 : 0x3b82f6, 0xf8fafc));
-
-    const hs = getInverseAnchorScale(headAnchor);
-    headAnchor.add(buildSurgicalMask(hs));
-
     if (key === 'junior' && handAnchor) {
       const has = getInverseAnchorScale(handAnchor);
       handAnchor.add(buildSmartphone(has));
@@ -530,9 +508,6 @@ function attachRoleAccessories(group, bones, key, roleId, variant = null) {
   }
 
   if (key === 'exec_m' || key === 'exec_f') {
-    const ns = getInverseAnchorScale(neckAnchor);
-    neckAnchor.add(buildLanyard(ns, 0x0284c7, 0xffffff));
-
     const hs = getInverseAnchorScale(headAnchor);
     headAnchor.add(buildGlasses(hs));
 
@@ -555,10 +530,6 @@ function attachRoleAccessories(group, bones, key, roleId, variant = null) {
       wristAnchor.add(band);
     }
 
-    if (variant?.hasMask) {
-      const hs = getInverseAnchorScale(headAnchor);
-      headAnchor.add(buildSurgicalMask(hs));
-    }
     if ((variant?.hasPhone || roleId === 'chatty_patient' || roleId === 'rude_patient') && handAnchor) {
       const has = getInverseAnchorScale(handAnchor);
       handAnchor.add(buildSmartphone(has));
@@ -652,24 +623,24 @@ export function createTerrazzoFloorTex() {
   canvas.height = 512;
   const ctx = canvas.getContext('2d');
 
-  // Warm cream-white polished tile
-  ctx.fillStyle = '#efe9df';
+  // Darker warm slate-gray terrazzo so the attending's crisp white coat pops cleanly
+  ctx.fillStyle = '#7c828a';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Subtle terrazzo stone flecks
-  const fleckColors = ['#ddd4c6', '#c8beb0', '#f7f3ec', '#d6cbb8', '#b8c4cf'];
-  for (let i = 0; i < 480; i++) {
+  // Subtle matte terrazzo stone speckles
+  const fleckColors = ['#858179', '#6b7078', '#9499a0', '#737880', '#8b8f96'];
+  for (let i = 0; i < 600; i++) {
     ctx.fillStyle = fleckColors[i % fleckColors.length];
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    const r = 0.8 + Math.random() * 2.1;
+    const r = 0.9 + Math.random() * 2.1;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Visible subtle tile grout lines
-  ctx.strokeStyle = 'rgba(138, 128, 114, 0.42)';
+  // Clean darker tile grout lines
+  ctx.strokeStyle = '#636870';
   ctx.lineWidth = 3;
   for (let g = 0; g <= 512; g += 128) {
     ctx.beginPath();
@@ -1161,10 +1132,10 @@ export function createContactShadowTex() {
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
 
-  const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 60);
-  grad.addColorStop(0, 'rgba(15, 23, 42, 0.58)');
-  grad.addColorStop(0.55, 'rgba(15, 23, 42, 0.28)');
-  grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+  const grad = ctx.createRadialGradient(64, 64, 10, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(10, 15, 28, 0.68)');
+  grad.addColorStop(0.55, 'rgba(10, 15, 28, 0.34)');
+  grad.addColorStop(1, 'rgba(10, 15, 28, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
 

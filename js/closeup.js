@@ -533,10 +533,13 @@ export class CloseupMiniGame {
 
     this.canvasEl.addEventListener('pointerdown', (e) => {
       if (!this.active) return;
-      this.canvasEl.setPointerCapture(e.pointerId);
+      try {
+        this.canvasEl.setPointerCapture(e.pointerId);
+      } catch {}
       const pos = getPos(e);
       this._pointerDown = true;
       this._lastPointer = pos;
+      this._swipeAccum = 0;
       this._pointerVel = { x: 0, y: 0 };
       this._tapFlingAt(pos.x, pos.y);
     });
@@ -547,8 +550,10 @@ export class CloseupMiniGame {
       if (this._lastPointer) {
         const dx = pos.x - this._lastPointer.x;
         const dy = pos.y - this._lastPointer.y;
-        this._pointerVel = { x: dx * 34, y: dy * 34 };
-        this.trails.push({ x1: this._lastPointer.x, y1: this._lastPointer.y, x2: pos.x, y2: pos.y, life: 0.22 });
+        const segLen = Math.hypot(dx, dy);
+        this._swipeAccum = (this._swipeAccum || 0) + segLen;
+        this._pointerVel = { x: dx * 36, y: dy * 36 };
+        this.trails.push({ x1: this._lastPointer.x, y1: this._lastPointer.y, x2: pos.x, y2: pos.y, life: 0.24 });
         this._swipeSegment(this._lastPointer, pos, this._pointerVel);
       }
       this._lastPointer = pos;
@@ -630,32 +635,53 @@ export class CloseupMiniGame {
   }
 
   _tapFlingAt(px, py) {
+    let hit = 0;
     for (let i = this.items.length - 1; i >= 0; i--) {
       const item = this.items[i];
       if (item.out) continue;
       const dist = Math.hypot(item.x - px, item.y - py);
-      if (dist < Math.max(item.w, item.h) * 0.72) {
+      if (dist < Math.max(item.w, item.h) * 0.92 + 24) {
         const ang = Math.atan2(item.y - 160, item.x - 260) + (Math.random() - 0.5) * 0.7;
-        this._flingItem(item, Math.cos(ang) * 920, Math.sin(ang) * 920 - 120);
-        break;
+        this._flingItem(item, Math.cos(ang) * 960, Math.sin(ang) * 960 - 120);
+        if (++hit >= 2) break;
       }
     }
   }
 
   _swipeSegment(p1, p2, vel) {
     const speed = Math.hypot(vel.x, vel.y);
-    if (speed < 85) return;
+    const segDx = p2.x - p1.x;
+    const segDy = p2.y - p1.y;
+    const segLenSq = segDx * segDx + segDy * segDy;
+    // Forgiving mobile-friendly threshold: >= 22px cumulative drag or quick segment
+    if (this._swipeAccum < 22 && speed < 55) return;
 
-    const midX = (p1.x + p2.x) * 0.5;
-    const midY = (p1.y + p2.y) * 0.5;
+    let dirX = segDx;
+    let dirY = segDy;
+    const dirLen = Math.hypot(dirX, dirY);
+    if (dirLen > 0.01) {
+      dirX /= dirLen;
+      dirY /= dirLen;
+    } else {
+      dirX = 1;
+      dirY = 0;
+    }
 
     for (const item of this.items) {
       if (item.out) continue;
-      const dist = Math.hypot(item.x - midX, item.y - midY);
-      const hitRadius = Math.max(item.w, item.h) * 0.68 + 16;
+      // Closest point on segment (p1, p2) to item center
+      let t = 0.5;
+      if (segLenSq > 0.0001) {
+        t = Math.max(0, Math.min(1, ((item.x - p1.x) * segDx + (item.y - p1.y) * segDy) / segLenSq));
+      }
+      const cx = p1.x + t * segDx;
+      const cy = p1.y + t * segDy;
+      const dist = Math.hypot(item.x - cx, item.y - cy);
+      const hitRadius = Math.max(item.w, item.h) * 0.95 + 42;
       if (dist <= hitRadius) {
-        const vx = Math.max(-1350, Math.min(1350, vel.x * 1.18 + (Math.random() - 0.5) * 180));
-        const vy = Math.max(-1350, Math.min(1350, vel.y * 1.18 + (Math.random() - 0.5) * 180));
+        const baseSpeed = Math.max(820, Math.min(1380, speed * 1.25));
+        const vx = Math.max(-1380, Math.min(1380, dirX * baseSpeed + (Math.random() - 0.5) * 260));
+        const vy = Math.max(-1380, Math.min(1380, dirY * baseSpeed + (Math.random() - 0.5) * 260));
         this._flingItem(item, vx, vy);
       }
     }

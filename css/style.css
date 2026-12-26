@@ -338,13 +338,18 @@ button:active {
 }
 
 .hint-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 92px 150px 1fr;
+  align-items: center;
+  gap: 6px 12px;
 }
 
 .hint-row b {
   color: #fff;
+}
+
+.hint-note {
+  color: var(--text-dim);
 }
 
 .disclaimer {
@@ -799,19 +804,36 @@ button:active {
 .speech-bubble {
   position: absolute;
   transform: translate(-50%, -100%);
-  background: rgba(18, 22, 32, 0.92);
+  background: rgba(18, 22, 32, 0.84);
   color: #ffffff;
-  border: 1.5px solid rgba(255, 255, 255, 0.22);
-  font-size: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  font-size: 12px;
   font-weight: 700;
-  padding: 5px 11px;
-  border-radius: 10px;
-  white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  padding: 4px 9px;
+  border-radius: 9px;
+  max-width: min(260px, 68vw);
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.25;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  pointer-events: none;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
+}
+
+@media (max-width: 768px) {
+  .speech-bubble {
+    max-width: min(260px, 68vw);
+    font-size: 12px;
+    padding: 4px 9px;
+  }
 }
 
 .speech-bubble.angry {
-  background: rgba(127, 29, 29, 0.94);
+  background: rgba(127, 29, 29, 0.88);
   border-color: #f87171;
   color: #ffffff;
 }
@@ -819,18 +841,33 @@ button:active {
 .comic-popup {
   position: absolute;
   transform: translate(-50%, -50%);
-  font-size: 18px;
-  font-weight: 900;
+  font-size: 14px;
+  font-weight: 800;
   color: #fde047;
-  text-shadow: 0 2px 0 #0f172a, 0 -2px 0 #0f172a, 2px 0 0 #0f172a, -2px 0 0 #0f172a;
+  text-shadow: 0 1px 3px rgba(15, 23, 42, 0.9);
   white-space: nowrap;
-  animation: floatPopup 0.85s ease-out forwards;
+  animation: floatPopup 0.65s ease-out forwards;
+}
+
+@media (max-width: 768px) {
+  .comic-popup {
+    font-size: 13px;
+  }
 }
 
 @keyframes floatPopup {
-  0% { transform: translate(-50%, -50%) scale(0.7); opacity: 1; }
-  30% { transform: translate(-50%, -80%) scale(1.15); opacity: 1; }
-  100% { transform: translate(-50%, -150%) scale(0.95); opacity: 0; }
+  0% {
+    transform: translate(-50%, -50%) scale(0.85);
+    opacity: 0.95;
+  }
+  46% {
+    transform: translate(calc(-50% + var(--dx, 45px) * 0.6), calc(-50% - 26px)) scale(1.0);
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate(calc(-50% + var(--dx, 45px)), calc(-50% - 50px)) scale(0.92);
+    opacity: 0;
+  }
 }
 
 /* Modals */

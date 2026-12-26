@@ -26,6 +26,7 @@ export class ToolSystem {
     fx,
     sound,
     onScore,
+    onStressDelta,
     onMissionEvent,
     onOpenCloseup
   }) {
@@ -37,11 +38,13 @@ export class ToolSystem {
     this.fx = fx;
     this.sound = sound;
     this.onScore = onScore || (() => {});
+    this.onStressDelta = onStressDelta || (() => {});
     this.onMissionEvent = onMissionEvent || (() => {});
     this.onOpenCloseup = onOpenCloseup || (() => {});
 
     this.activeIndex = 0;
     this.cooldownTimer = 0;
+    this.lastAttackHitCount = 0;
 
     // 4 progressive mission-unlocked upgrades
     this.upgradeOrder = ['alcohol', 'nhis', 'laser', 'syringe'];
@@ -51,9 +54,8 @@ export class ToolSystem {
     this.lastToolId = null;
     this.repeatCount = 0;
 
-    // Active projectiles (NHI paper stacks, etc.) & visual sweep arcs
+    // Active projectiles (NHI paper stacks, etc.)
     this.projectiles = [];
-    this.sweepArcs = [];
 
     // Stats
     this.toolUsage = {};
@@ -98,6 +100,7 @@ export class ToolSystem {
   reset() {
     this.activeIndex = 0;
     this.cooldownTimer = 0;
+    this.lastAttackHitCount = 0;
     this.unlockedUpgrades.clear();
     this.lastToolId = null;
     this.repeatCount = 0;
@@ -105,10 +108,6 @@ export class ToolSystem {
       this.scene.remove(p.mesh);
     }
     this.projectiles.length = 0;
-    for (const a of this.sweepArcs) {
-      this.scene.remove(a.mesh);
-    }
-    this.sweepArcs.length = 0;
     TOOLS.forEach((t) => {
       this.toolUsage[t.id] = 0;
     });
@@ -158,6 +157,7 @@ export class ToolSystem {
 
   executeAttack(playerPos, playerYaw, isRampage = false) {
     if (this.cooldownTimer > 0) return false;
+    this.lastAttackHitCount = 0;
 
     const tool = this.getActiveTool();
     const upgraded = this.isUpgraded(tool.id, isRampage);
@@ -196,132 +196,151 @@ export class ToolSystem {
         this._execSyringe(playerPos, _forward, tool, upgraded, varietyMult);
         break;
       case 'shout':
-        this._execShout(playerPos, tool, upgraded || isRampage, varietyMult);
+        this._execShout(playerPos, _forward, tool, upgraded || isRampage, varietyMult);
         break;
     }
     return true;
   }
 
-  _execKick(origin, dir, tool, boosted, varietyMult) {
-    this.sound.playKick();
-    const range = boosted ? 4.3 : tool.range;
-    const minCos = 0.05;
-    let hits = 0;
+  _npcTargetPos(npc) {
+    return npc.isBedridden && npc.bedCenterPos ? npc.bedCenterPos : npc.pos;
+  }
 
+  _findClosestFrontNpcs(origin, dir, range, minDot, maxCount = 1) {
+    const matches = [];
     for (const npc of this.people.npcs) {
-      _toTarget.subVectors(npc.pos, origin);
+      const tPos = this._npcTargetPos(npc);
+      _toTarget.subVectors(tPos, origin);
       _toTarget.y = 0;
       const dist = _toTarget.length();
-      if (dist <= range && dist > 0.01) {
-        _toTarget.normalize();
-        if (_toTarget.dot(dir) >= minCos || dist < 1.1) {
-          const force = boosted ? 12.5 : 9.5;
-          const imp = new THREE.Vector3(dir.x * force, 5.2, dir.z * force);
-          this.people.hitNpc(npc, imp, 'kick');
-          this.fx.spawnSparks(npc.pos.clone().add(new THREE.Vector3(0, 1.1, 0)), 10, 0xfbbf24);
-          this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '踹飛！', npc.pos.clone().add(new THREE.Vector3(0, 1.7, 0)), '#fde047');
-          this.onMissionEvent({ type: 'tool_hit', toolId: 'kick', npc });
-          this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
-          hits++;
+      if (dist <= range) {
+        const dot = dist > 0.01 ? _toTarget.normalize().dot(dir) : 1;
+        if (dot > minDot || dist < 0.75) {
+          matches.push({ npc, tPos, dist, dot });
         }
       }
     }
+    matches.sort((a, b) => a.dist - b.dist);
+    return matches.slice(0, maxCount);
+  }
 
+  _knockClosestFrontProps(origin, dir, range, minDot, maxProps, impulseScale, torqueScale, label, color, toolId, varietyMult) {
+    const matches = [];
     for (const prop of this.worldData.props) {
       _toTarget.subVectors(prop.mesh.position, origin);
       _toTarget.y = 0;
       const dist = _toTarget.length();
       if (dist <= range) {
-        _toTarget.normalize();
-        if (_toTarget.dot(dir) >= minCos || dist < 1.0) {
-          const mult = boosted ? 22 : 16;
-          this._applyPropImpulse(prop, new THREE.Vector3(dir.x * mult, 6.5, dir.z * mult), 3.2);
-          this._awardHit(prop.value * 0.45, varietyMult, '踹翻！', prop.mesh.position.clone().add(new THREE.Vector3(0, 0.8, 0)), '#fbbf24');
-          this.onMissionEvent({ type: 'tool_any', toolId: 'kick', prop });
-          this.onMissionEvent({ type: 'prop_tag', tag: prop.tag, prop });
-          hits++;
+        const dot = dist > 0.01 ? _toTarget.normalize().dot(dir) : 1;
+        if (dot > minDot || dist < 0.8) {
+          matches.push({ prop, dist });
         }
       }
     }
+    matches.sort((a, b) => a.dist - b.dist);
+    const picked = matches.slice(0, maxProps);
+    for (const { prop } of picked) {
+      this._applyPropImpulse(prop, new THREE.Vector3(dir.x * impulseScale, 6.2, dir.z * impulseScale), torqueScale);
+      if (label) {
+        this._awardHit(prop.value * 0.5, varietyMult, label, prop.mesh.position.clone().add(new THREE.Vector3(0, 0.75, 0)), color);
+      }
+      this.onMissionEvent({ type: 'tool_any', toolId, prop });
+      this.onMissionEvent({ type: 'prop_tag', tag: prop.tag, prop });
+    }
+    return picked.length;
+  }
 
-    if (hits > 0) {
-      this.sound.playCrash(Math.min(1.4, 0.7 + hits * 0.15));
-      this.fx.triggerHitStop(0.055);
-      this.fx.addCameraShake(0.22);
+  _execKick(origin, dir, tool, boosted, varietyMult) {
+    this.sound.playKick();
+    this.fx.spawnDustPuff(origin.clone().addScaledVector(dir, 0.65).add(new THREE.Vector3(0, 0.08, 0)), dir, 5);
+    const range = 2.3;
+    const targets = this._findClosestFrontNpcs(origin, dir, range, 0.45, 1);
+
+    if (targets.length > 0) {
+      const { npc, tPos } = targets[0];
+      if (npc.isBedridden) {
+        this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
+      } else {
+        const force = boosted ? 12.5 : 10.0;
+        this.people.hitNpc(npc, new THREE.Vector3(dir.x * force, 4.6, dir.z * force), 'kick');
+      }
+      this.fx.spawnDustPuff(tPos.clone().add(new THREE.Vector3(0, 0.15, 0)), dir, 8);
+      this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '踹飛！', tPos.clone().add(new THREE.Vector3(0, 1.7, 0)), '#fde047');
+      this.onMissionEvent({ type: 'tool_hit', toolId: 'kick', npc });
+      this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
+      this.lastAttackHitCount++;
+    }
+
+    const propHits = this._knockClosestFrontProps(
+      origin,
+      dir,
+      range,
+      0.35,
+      2,
+      boosted ? 20 : 15,
+      3.0,
+      '踹翻！',
+      '#fbbf24',
+      'kick',
+      varietyMult
+    );
+
+    if (this.lastAttackHitCount > 0 || propHits > 0) {
+      this.sound.playCrash(0.95);
+      this.fx.triggerHitStop(0.045);
+      this.fx.addCameraPunch(dir, 0.24);
+      this.fx.addCameraShake(0.15);
     }
   }
 
   _execChair(origin, dir, yaw, tool, boosted, varietyMult) {
     this.sound.playChairSmash();
-    const range = boosted ? 4.4 : tool.range;
-    const minCos = Math.cos((95 * Math.PI) / 180); // Wide WWE-style 190-degree horizontal smash arc
+    const range = 2.6;
+    const targets = this._findClosestFrontNpcs(origin, dir, range, 0.45, 1);
 
-    // Visual sweeping arc
-    const arcGeo = new THREE.RingGeometry(range * 0.42, range * 0.98, 24, 1, -1.5, 3.0);
-    const arcMat = new THREE.MeshBasicMaterial({
-      color: 0x60a5fa,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.72
-    });
-    const arcMesh = new THREE.Mesh(arcGeo, arcMat);
-    arcMesh.rotation.x = -Math.PI / 2;
-    arcMesh.rotation.z = yaw - Math.PI / 2;
-    arcMesh.position.set(origin.x, 1.05, origin.z);
-    this.scene.add(arcMesh);
-    this.sweepArcs.push({ mesh: arcMesh, life: 0.24, maxLife: 0.24 });
-
-    let hits = 0;
-    for (const npc of this.people.npcs) {
-      _toTarget.subVectors(npc.pos, origin);
-      _toTarget.y = 0;
-      const dist = _toTarget.length();
-      if (dist <= range && dist > 0.01) {
-        _toTarget.normalize();
-        if (_toTarget.dot(dir) >= minCos || dist < 1.1) {
-          const side = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar(4.2);
-          const imp = dir.clone().multiplyScalar(boosted ? 11.5 : 9.0).add(side);
-          imp.y = 5.4;
-          this.people.hitNpc(npc, imp, 'chair');
-          const hitPos = npc.pos.clone().add(new THREE.Vector3(0, 1.2, 0));
-          this.fx.spawnSparks(hitPos, 12, 0x93c5fd);
-          this.fx.spawnSparks(hitPos, 8, 0xe2e8f0);
-          this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '抄椅子砸飛！', npc.pos.clone().add(new THREE.Vector3(0, 1.75, 0)), '#60a5fa');
-          this.onMissionEvent({ type: 'tool_any', toolId: 'chair', npc });
-          this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
-          hits++;
-        }
+    if (targets.length > 0) {
+      const { npc, tPos } = targets[0];
+      if (npc.isBedridden) {
+        this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
+      } else {
+        const side = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar(2.6);
+        const imp = dir.clone().multiplyScalar(boosted ? 11.5 : 9.4).add(side);
+        imp.y = 4.8;
+        this.people.hitNpc(npc, imp, 'chair');
       }
+      const hitPos = tPos.clone().add(new THREE.Vector3(0, 1.2, 0));
+      this.fx.spawnContactSparks(hitPos, dir, 10);
+      this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '抄椅子砸飛！', tPos.clone().add(new THREE.Vector3(0, 1.75, 0)), '#fde047');
+      this.onMissionEvent({ type: 'tool_any', toolId: 'chair', npc });
+      this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
+      this.lastAttackHitCount++;
     }
 
-    for (const prop of this.worldData.props) {
-      _toTarget.subVectors(prop.mesh.position, origin);
-      _toTarget.y = 0;
-      const dist = _toTarget.length();
-      if (dist <= range) {
-        _toTarget.normalize();
-        if (_toTarget.dot(dir) >= minCos || dist < 1.1) {
-          const mult = boosted ? 23 : 17;
-          this._applyPropImpulse(prop, new THREE.Vector3(dir.x * mult, 6.8, dir.z * mult), 4.8);
-          this.fx.spawnSparks(prop.mesh.position.clone().add(new THREE.Vector3(0, 0.4, 0)), 8, 0xcbd5e1);
-          this._awardHit(prop.value * 0.55, varietyMult, '抄椅子砸飛！', prop.mesh.position.clone().add(new THREE.Vector3(0, 0.75, 0)), '#93c5fd');
-          this.onMissionEvent({ type: 'tool_any', toolId: 'chair', prop });
-          this.onMissionEvent({ type: 'prop_tag', tag: prop.tag, prop });
-          hits++;
-        }
-      }
-    }
+    const propHits = this._knockClosestFrontProps(
+      origin,
+      dir,
+      range,
+      0.35,
+      3,
+      boosted ? 21 : 16,
+      4.2,
+      '抄椅子砸飛！',
+      '#fde047',
+      'chair',
+      varietyMult
+    );
 
-    if (hits > 0) {
-      this.sound.playCrash(Math.min(1.5, 0.75 + hits * 0.14));
-      this.fx.triggerHitStop(0.055);
-      this.fx.addCameraShake(0.24);
+    if (this.lastAttackHitCount > 0 || propHits > 0) {
+      this.sound.playCrash(1.1);
+      this.fx.triggerHitStop(0.045);
+      this.fx.addCameraPunch(dir, 0.25);
+      this.fx.addCameraShake(0.18);
     }
   }
 
   _execAlcohol(origin, dir, tool, upgraded, varietyMult) {
     this.sound.playAlcoholSpray();
-    const range = upgraded ? 7.0 : tool.range;
+    const range = upgraded ? 4.6 : 3.4;
 
     this.fx.spawnAlcoholMist(origin, dir, upgraded, (slippedNpc) => {
       this.sound.playSlip();
@@ -335,34 +354,45 @@ export class ToolSystem {
       this.onMissionEvent({ type: 'slip', npc: slippedNpc });
     });
 
-    for (const npc of this.people.npcs) {
-      _toTarget.subVectors(npc.pos, origin);
-      _toTarget.y = 0;
-      const dist = _toTarget.length();
-      if (dist <= range && dist > 0.01) {
-        _toTarget.normalize();
-        if (_toTarget.dot(dir) >= 0.45) {
-          if (upgraded) {
-            const imp = dir.clone().multiplyScalar(8.0);
-            imp.y = 2.8;
-            this.people.hitNpc(npc, imp, 'alcohol');
-            this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '高壓水柱！', npc.pos.clone().add(new THREE.Vector3(0, 1.6, 0)), '#38bdf8');
-          } else {
-            npc.hitCount++;
-            this.people.say(npc, this.people.pickHitLine(npc, 'alcohol'), 3.2, false);
-            this._awardHit(tool.baseScore * 0.65 * npc.arch.scoreMult, varietyMult, '噴一臉！', npc.pos.clone().add(new THREE.Vector3(0, 1.6, 0)), '#7dd3fc');
-          }
-          this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
-        }
+    const targets = this._findClosestFrontNpcs(origin, dir, range, 0.55, 2);
+    for (const { npc, tPos } of targets) {
+      if (npc.isBedridden) {
+        this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
+      } else if (upgraded) {
+        const imp = dir.clone().multiplyScalar(7.5);
+        imp.y = 2.6;
+        this.people.hitNpc(npc, imp, 'alcohol');
+      } else {
+        const imp = dir.clone().multiplyScalar(2.8);
+        imp.y = 1.4;
+        this.people.hitNpc(npc, imp, 'alcohol');
       }
+      this._awardHit(
+        tool.baseScore * (upgraded ? 1.0 : 0.65) * npc.arch.scoreMult,
+        varietyMult,
+        upgraded ? '高壓水柱！' : '噴一臉！',
+        tPos.clone().add(new THREE.Vector3(0, 1.6, 0)),
+        '#e0f2fe'
+      );
+      this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
+      this.lastAttackHitCount++;
+    }
+
+    if (this.lastAttackHitCount > 0) {
+      this.fx.triggerHitStop(0.04);
     }
   }
 
   _execNhis(origin, dir, tool, upgraded, varietyMult) {
     this.sound.playPaperThrow();
-    this.fx.spawnPapers(origin, dir, upgraded ? 12 : 6);
+    this.fx.spawnPapers(origin, dir, upgraded ? 8 : 6);
 
-    const angles = upgraded ? [-0.22, 0, 0.22] : [0];
+    const angles = upgraded ? [-0.14, 0, 0.14] : [0];
+    const paperMat = new THREE.MeshStandardMaterial({
+      map: this.fx.getNhisPaperTexture(),
+      roughness: 0.7
+    });
+
     for (const ang of angles) {
       const cos = Math.cos(ang);
       const sin = Math.sin(ang);
@@ -374,7 +404,7 @@ export class ToolSystem {
 
       const mesh = new THREE.Mesh(
         new THREE.BoxGeometry(0.28, 0.08, 0.34),
-        new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.7 })
+        paperMat
       );
       mesh.position.copy(origin).add(new THREE.Vector3(pDir.x * 0.6, 1.25, pDir.z * 0.6));
       this.scene.add(mesh);
@@ -392,19 +422,143 @@ export class ToolSystem {
 
   _execLaser(origin, dir, tool, upgraded, varietyMult) {
     this.sound.playLaserZap();
-    const start = origin.clone().add(new THREE.Vector3(0, 1.35, 0));
-    const range = tool.range;
-    const candidates = [];
+    const right = new THREE.Vector3(dir.z, 0, -dir.x).normalize();
+    const start = origin.clone()
+      .addScaledVector(dir, 0.42)
+      .addScaledVector(right, 0.22)
+      .add(new THREE.Vector3(0, 1.24, 0));
+    const range = 7.5;
+    const npcTargets = this._findClosestFrontNpcs(origin, dir, range, 0.72, 1);
 
-    for (const npc of this.people.npcs) {
-      _toTarget.subVectors(npc.pos, origin);
+    if (npcTargets.length > 0) {
+      const { npc, tPos } = npcTargets[0];
+      const end = tPos.clone().add(new THREE.Vector3(0, 1.38, 0));
+      this.fx.spawnLaserBeam(start, end);
+      const sprinklerTriggered = this.fx.igniteTarget(npc);
+      if (npc.isBedridden) {
+        this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
+      } else {
+        this.people.hitNpc(npc, dir.clone().multiplyScalar(4.5).add(new THREE.Vector3(0, 2.4, 0)), 'laser', { ignite: true });
+      }
+      this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '羞恥燃燒！', end.clone().add(new THREE.Vector3(0, 0.4, 0)), '#fb923c');
+      this.onMissionEvent({ type: 'ignite', npc });
+      this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
+      this.lastAttackHitCount++;
+      if (sprinklerTriggered) {
+        this.sound.playSprinkler();
+        this._awardHit(50000, 1.0, '灑水器啟動！', origin.clone().add(new THREE.Vector3(0, 2.4, 0)), '#38bdf8');
+        this.onMissionEvent({ type: 'sprinkler' });
+      }
+      this.fx.triggerHitStop(0.045);
+      this.fx.addCameraShake(0.11);
+      return;
+    }
+
+    // Fallback: closest single prop in tight aim cone
+    let bestProp = null;
+    let bestDist = range + 1;
+    for (const prop of this.worldData.props) {
+      _toTarget.subVectors(prop.mesh.position, origin);
       _toTarget.y = 0;
       const dist = _toTarget.length();
-      if (dist <= range && dist > 0.1) {
-        _toTarget.normalize();
-        const dot = _toTarget.dot(dir);
-        if (dot >= 0.35) {
-          candidates.push({ type: 'npc', obj: npc, dist, score: dot * 10 - dist });
+      if (dist <= range && dist > 0.2 && _toTarget.normalize().dot(dir) > 0.72 && dist < bestDist) {
+        bestDist = dist;
+        bestProp = prop;
+      }
+    }
+
+    if (bestProp) {
+      const end = bestProp.mesh.position.clone().add(new THREE.Vector3(0, 0.3, 0));
+      this.fx.spawnLaserBeam(start, end);
+      const sprinklerTriggered = this.fx.igniteTarget(bestProp);
+      this._applyPropImpulse(bestProp, new THREE.Vector3(dir.x * 8, 4, dir.z * 8), 2.0);
+      this._awardHit(bestProp.value * 0.6, varietyMult, '點火！', end.clone().add(new THREE.Vector3(0, 0.5, 0)), '#fb923c');
+      this.onMissionEvent({ type: 'ignite', prop: bestProp });
+      if (sprinklerTriggered) {
+        this.sound.playSprinkler();
+        this._awardHit(50000, 1.0, '灑水器啟動！', origin.clone().add(new THREE.Vector3(0, 2.4, 0)), '#38bdf8');
+        this.onMissionEvent({ type: 'sprinkler' });
+      }
+      this.fx.triggerHitStop(0.04);
+    } else {
+      const end = start.clone().addScaledVector(dir, range);
+      this.fx.spawnLaserBeam(start, end);
+    }
+  }
+
+  _execSyringe(origin, dir, tool, upgraded, varietyMult) {
+    this.sound.playSyringePoke();
+    this.fx.spawnLiquidSquirt(origin, dir, 14);
+    const range = 2.5;
+    const targets = this._findClosestFrontNpcs(origin, dir, range, 0.45, 1);
+
+    if (targets.length > 0) {
+      const { npc, tPos } = targets[0];
+      if (npc.isBedridden) {
+        this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
+      } else {
+        const launch = new THREE.Vector3(dir.x * 9.5, 9.5, dir.z * 9.5);
+        this.people.hitNpc(npc, launch, 'syringe');
+      }
+      this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '戳飛！', tPos.clone().add(new THREE.Vector3(0, 1.8, 0)), '#e2e8f0');
+      this.onMissionEvent({ type: 'tool_hit', toolId: 'syringe', npc });
+      this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
+      this.lastAttackHitCount++;
+      this.fx.triggerHitStop(0.045);
+      this.fx.addCameraPunch(dir, 0.22);
+      this.fx.addCameraShake(0.15);
+      return;
+    }
+
+    const propHits = this._knockClosestFrontProps(
+      origin,
+      dir,
+      range,
+      0.45,
+      2,
+      15,
+      2.5,
+      '戳飛！',
+      '#e2e8f0',
+      'syringe',
+      varietyMult
+    );
+    if (propHits > 0) {
+      this.fx.triggerHitStop(0.045);
+      this.fx.addCameraPunch(dir, 0.18);
+    }
+  }
+
+  _execShout(origin, dir, tool, boosted, varietyMult) {
+    this.sound.playShout();
+    const range = 5.8;
+    this.fx.spawnShoutRipples(origin, dir);
+
+    const shoutLine = SHOUT_LINES[Math.floor(Math.random() * SHOUT_LINES.length)];
+    this.fx.spawnPopup(origin.clone().add(new THREE.Vector3(0, 2.2, 0)), shoutLine, '#f97316');
+
+    let affectedProps = 0;
+    for (const npc of this.people.npcs) {
+      const tPos = this._npcTargetPos(npc);
+      _toTarget.subVectors(tPos, origin);
+      _toTarget.y = 0;
+      const dist = _toTarget.length();
+      if (dist <= range) {
+        const dot = dist > 0.01 ? _toTarget.normalize().dot(dir) : 1;
+        if (dot > 0.15) {
+          if (npc.isBedridden) {
+            this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
+          } else {
+            const push = _toTarget.clone().setY(0).normalize();
+            npc.pos.addScaledVector(push, 0.65);
+            npc.hitCount++;
+            npc.state = 'run_flee';
+            npc.stateTimer = 4.0;
+            this.people.say(npc, this.people.pickHitLine(npc, 'shout'), 3.2, false);
+          }
+          this._awardHit(tool.baseScore * 0.55 * npc.arch.scoreMult, varietyMult, '嚇逃！', tPos.clone().add(new THREE.Vector3(0, 1.7, 0)), '#fb923c');
+          this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
+          this.lastAttackHitCount++;
         }
       }
     }
@@ -413,148 +567,22 @@ export class ToolSystem {
       _toTarget.subVectors(prop.mesh.position, origin);
       _toTarget.y = 0;
       const dist = _toTarget.length();
-      if (dist <= range && dist > 0.2) {
-        _toTarget.normalize();
-        const dot = _toTarget.dot(dir);
-        if (dot >= 0.5) {
-          candidates.push({ type: 'prop', obj: prop, dist, score: dot * 8 - dist });
-        }
-      }
-    }
-
-    candidates.sort((a, b) => b.score - a.score);
-    const maxTargets = upgraded ? 2 : 1;
-    const picked = candidates.slice(0, maxTargets);
-
-    if (picked.length === 0) {
-      const end = start.clone().addScaledVector(dir, range);
-      this.fx.spawnLaserBeam(start, end);
-      return;
-    }
-
-    for (const item of picked) {
-      if (item.type === 'npc') {
-        const npc = item.obj;
-        const end = npc.pos.clone().add(new THREE.Vector3(0, 1.45, 0));
-        this.fx.spawnLaserBeam(start, end);
-        const sprinklerTriggered = this.fx.igniteTarget(npc);
-        this.people.hitNpc(npc, dir.clone().multiplyScalar(4.5).add(new THREE.Vector3(0, 2.5, 0)), 'laser', { ignite: true });
-        this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '羞恥燃燒！', end.clone().add(new THREE.Vector3(0, 0.4, 0)), '#fb923c');
-        this.onMissionEvent({ type: 'ignite', npc });
-        this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
-        if (sprinklerTriggered) {
-          this.sound.playSprinkler();
-          this._awardHit(50000, 1.0, '灑水器啟動！', origin.clone().add(new THREE.Vector3(0, 2.4, 0)), '#38bdf8');
-          this.onMissionEvent({ type: 'sprinkler' });
-        }
-      } else {
-        const prop = item.obj;
-        const end = prop.mesh.position.clone().add(new THREE.Vector3(0, 0.3, 0));
-        this.fx.spawnLaserBeam(start, end);
-        const sprinklerTriggered = this.fx.igniteTarget(prop);
-        this._applyPropImpulse(prop, new THREE.Vector3(dir.x * 8, 4, dir.z * 8), 2.0);
-        this._awardHit(prop.value * 0.6, varietyMult, '點火！', end.clone().add(new THREE.Vector3(0, 0.5, 0)), '#fb923c');
-        this.onMissionEvent({ type: 'ignite', prop });
-        if (sprinklerTriggered) {
-          this.sound.playSprinkler();
-          this._awardHit(50000, 1.0, '灑水器啟動！', origin.clone().add(new THREE.Vector3(0, 2.4, 0)), '#38bdf8');
-          this.onMissionEvent({ type: 'sprinkler' });
-        }
-      }
-    }
-    this.fx.addCameraShake(0.1);
-  }
-
-  _execSyringe(origin, dir, tool, upgraded, varietyMult) {
-    this.sound.playSyringePoke();
-    const range = upgraded ? 4.3 : tool.range;
-    const maxHits = upgraded ? 3 : 1;
-    let hits = 0;
-
-    const sortedNpcs = [...this.people.npcs]
-      .map((npc) => {
-        const d = npc.pos.distanceTo(origin);
-        return { npc, d };
-      })
-      .filter((x) => x.d <= range)
-      .sort((a, b) => a.d - b.d);
-
-    for (const { npc } of sortedNpcs) {
-      if (hits >= maxHits) break;
-      _toTarget.subVectors(npc.pos, origin);
-      _toTarget.y = 0;
-      if (_toTarget.lengthSq() > 0.001) _toTarget.normalize();
-      if (_toTarget.dot(dir) >= 0.25 || npc.pos.distanceTo(origin) < 1.2) {
-        const launch = new THREE.Vector3(dir.x * 9.5, 11.0, dir.z * 9.5);
-        this.people.hitNpc(npc, launch, 'syringe');
-        this.fx.spawnRing(npc.pos, 2.4, 0x22c55e, 0.36);
-        this.fx.spawnSparks(npc.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 10, 0x4ade80);
-        this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '戳飛！', npc.pos.clone().add(new THREE.Vector3(0, 1.8, 0)), '#4ade80');
-        this.onMissionEvent({ type: 'tool_hit', toolId: 'syringe', npc });
-        this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
-        hits++;
-      }
-    }
-
-    if (hits === 0) {
-      // Poke nearest prop if no NPC
-      for (const prop of this.worldData.props) {
-        _toTarget.subVectors(prop.mesh.position, origin);
-        _toTarget.y = 0;
-        if (_toTarget.length() <= range && _toTarget.normalize().dot(dir) >= 0.35) {
-          this._applyPropImpulse(prop, new THREE.Vector3(dir.x * 16, 8, dir.z * 16), 2.5);
-          this._awardHit(prop.value * 0.5, varietyMult, '戳飛！', prop.mesh.position.clone().add(new THREE.Vector3(0, 0.7, 0)), '#4ade80');
-          hits++;
-          break;
-        }
-      }
-    }
-
-    if (hits > 0) {
-      this.fx.triggerHitStop(0.06);
-      this.fx.addCameraShake(0.24);
-    }
-  }
-
-  _execShout(origin, tool, boosted, varietyMult) {
-    this.sound.playShout();
-    const radius = boosted ? 8.5 : 7.5;
-    this.fx.spawnRing(origin, radius, 0xf97316, 0.52);
-
-    const shoutLine = SHOUT_LINES[Math.floor(Math.random() * SHOUT_LINES.length)];
-    this.fx.spawnPopup(origin.clone().add(new THREE.Vector3(0, 2.2, 0)), shoutLine, '#f97316');
-
-    let affected = 0;
-    for (const npc of this.people.npcs) {
-      const dist = npc.pos.distanceTo(origin);
-      if (dist <= radius) {
-        npc.hitCount++;
-        npc.state = 'run_flee';
-        npc.stateTimer = 4.0;
-        this.people.say(npc, this.people.pickHitLine(npc, 'shout'), 3.2, false);
-        this._awardHit(tool.baseScore * 0.55 * npc.arch.scoreMult, varietyMult, '嚇逃！', npc.pos.clone().add(new THREE.Vector3(0, 1.7, 0)), '#fb923c');
-        this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
-        affected++;
-      }
-    }
-
-    for (const prop of this.worldData.props) {
-      const dist = prop.mesh.position.distanceTo(origin);
-      if (dist <= radius) {
-        const push = new THREE.Vector3().subVectors(prop.mesh.position, origin);
-        push.y = 0;
-        if (push.lengthSq() < 0.01) push.set(1, 0, 0);
+      if (dist <= range) {
+        const push = _toTarget.clone();
+        if (push.lengthSq() < 0.01) push.copy(dir);
         push.normalize();
-        const force = (1 - dist / radius) * 14 + 4;
-        this._applyPropImpulse(prop, new THREE.Vector3(push.x * force, 4.2, push.z * force), 2.5);
-        affected++;
+        if (push.dot(dir) > 0.15) {
+          const force = (1 - dist / range) * 12 + 4;
+          this._applyPropImpulse(prop, new THREE.Vector3(push.x * force, 4.0, push.z * force), 2.5);
+          affectedProps++;
+        }
       }
     }
 
-    if (affected >= 4) {
-      this.onMissionEvent({ type: 'shout_multi', count: affected });
+    if (this.lastAttackHitCount + affectedProps >= 4) {
+      this.onMissionEvent({ type: 'shout_multi', count: this.lastAttackHitCount + affectedProps });
     }
-    this.fx.addCameraShake(0.25);
+    this.fx.addCameraShake(0.18);
   }
 
   executeContextAction(interactable, playerPos) {
@@ -592,13 +620,25 @@ export class ToolSystem {
         interactable.used = true;
         interactable.cooldown = 15;
         const bed = interactable.targetProp;
+        let catapulted = null;
         if (bed) {
           bed.raised = true;
-          bed.targetY = 1.25;
+          bed.targetY = 1.07;
+          bed.raisedAt = performance.now();
+          bed.settleTimer = 0.35;
+          catapulted = this.people?.catapultBedPatient?.(bed.index, bed.group.position) || null;
         }
         this.sound.playUiClick();
-        this.fx.spawnSparks(interactable.pos.clone().add(new THREE.Vector3(0, 1.4, 0)), 10, 0x38bdf8);
-        this._awardHit(30000, 1.0, '病床升到頂！', interactable.pos.clone().add(new THREE.Vector3(0, 1.6, 0)), '#38bdf8');
+        if (catapulted) {
+          this.sound.playCrash(1.1);
+          this.fx.triggerHitStop(0.045);
+          this.fx.addCameraShake(0.2);
+          this._awardHit(35000, 1.0, '彈射出院！', interactable.pos.clone().add(new THREE.Vector3(0, 1.8, 0)), '#38bdf8');
+          this.onStressDelta(-15);
+          this.onMissionEvent({ type: 'target_hit', targetId: catapulted.typeId, npc: catapulted });
+        } else {
+          this._awardHit(30000, 1.0, '病床升到頂！', interactable.pos.clone().add(new THREE.Vector3(0, 1.6, 0)), '#38bdf8');
+        }
         this.onMissionEvent({ type: 'context', contextType: 'bed_raise' });
         return true;
       }
@@ -661,18 +701,6 @@ export class ToolSystem {
       this.cooldownTimer = Math.max(0, this.cooldownTimer - dt);
     }
 
-    // Update sweep arcs
-    for (let i = this.sweepArcs.length - 1; i >= 0; i--) {
-      const a = this.sweepArcs[i];
-      a.life -= dt;
-      if (a.life <= 0) {
-        this.scene.remove(a.mesh);
-        this.sweepArcs.splice(i, 1);
-      } else {
-        a.mesh.material.opacity = (a.life / a.maxLife) * 0.7;
-      }
-    }
-
     // Update NHI projectiles
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
@@ -683,16 +711,23 @@ export class ToolSystem {
 
       let hit = false;
       for (const npc of this.people.npcs) {
-        const dx = npc.pos.x - p.mesh.position.x;
-        const dz = npc.pos.z - p.mesh.position.z;
+        const tPos = this._npcTargetPos(npc);
+        const dx = tPos.x - p.mesh.position.x;
+        const dz = tPos.z - p.mesh.position.z;
         if (dx * dx + dz * dz < 0.75 * 0.75) {
-          const imp = p.vel.clone().setY(0).normalize().multiplyScalar(7.5);
-          imp.y = 3.2;
-          this.people.hitNpc(npc, imp, 'nhis');
-          this.fx.spawnPapers(npc.pos, p.vel.clone().normalize(), 6);
-          this._awardHit(p.baseScore * npc.arch.scoreMult, p.varietyMult, '核刪！', npc.pos.clone().add(new THREE.Vector3(0, 1.6, 0)), '#fef08a');
+          if (npc.isBedridden) {
+            this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
+          } else {
+            const imp = p.vel.clone().setY(0).normalize().multiplyScalar(7.5);
+            imp.y = 3.2;
+            this.people.hitNpc(npc, imp, 'nhis');
+          }
+          this.fx.spawnPapers(tPos, p.vel.clone().normalize(), 6);
+          this.fx.addCameraShake(0.1);
+          this._awardHit(p.baseScore * npc.arch.scoreMult, p.varietyMult, '核刪！', tPos.clone().add(new THREE.Vector3(0, 1.6, 0)), '#fef08a');
           this.onMissionEvent({ type: 'tool_any', toolId: 'nhis', npc });
           this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
+          this.lastAttackHitCount++;
           hit = true;
           break;
         }

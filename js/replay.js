@@ -92,7 +92,9 @@ export class ReplayManager {
   markHighlight(scoreEvent, label, focalPos, elapsedTime) {
     if (scoreEvent < this.bestHitScore || scoreEvent <= 0) return;
     this.bestHitScore = scoreEvent;
-    if (label) this.bestLabel = label;
+    if (label) {
+      this.bestLabel = label.replace(/\s*\(\d+\)\s*$/, '').trim() || '本局最爽一擊';
+    }
     if (focalPos) {
       this.bestFocalPos.copy(focalPos);
     }

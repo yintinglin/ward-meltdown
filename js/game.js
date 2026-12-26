@@ -136,6 +136,8 @@ let cameraYaw = 0;
 let cameraPitch = 0.22;
 let cameraDist = 4.4;
 let titleOrbitAngle = 0;
+let debugCameraCloseup = 'off';
+let debugForceWalking = false;
 const smoothCamPos = new THREE.Vector3(0, 3.3, 9.5);
 const smoothCamLook = new THREE.Vector3(0, 1.35, 0);
 let camInitialized = false;
@@ -153,7 +155,7 @@ function formatMoney(n) {
 }
 
 function formatTimer(sec) {
-  const s = Math.max(0, Math.ceil(sec));
+  const s = Math.max(0, Math.floor(sec));
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${m}:${String(rem).padStart(2, '0')}`;
@@ -362,8 +364,8 @@ function triggerRampage() {
   if (people?.player) {
     people.player.rampage = true;
     people.player.speed = 7.4;
-    fx.spawnRing(people.player.pos, 4.5, 0xef4444, 0.55);
   }
+  fx?.addCameraShake(0.2);
   if (sound) sound.playRampageStart();
   showToast('🔥 主治暴走中！威力與分數 1.5 倍！');
   updateStressUI();
@@ -411,6 +413,7 @@ function resetWorldEntities() {
   worldData = buildWardWorld(scene, RAPIER, rapierWorld, quality);
   people = new PeopleManager(scene, bubbleLayer);
   people.spawnAll();
+  people.spawnBedPatients(worldData.beds);
   fx = new FXManager(scene, popupLayer, sprinklerVignette);
   tools = new ToolSystem({
     scene,
@@ -421,6 +424,14 @@ function resetWorldEntities() {
     fx,
     sound,
     onScore: addScore,
+    onStressDelta: (delta) => {
+      if (state.isRampage) return;
+      state.stress = Math.max(0, Math.min(100, state.stress + delta));
+      updateStressUI();
+      if (state.stress <= 0) {
+        triggerRampage();
+      }
+    },
     onMissionEvent: handleMissionEvent,
     onOpenCloseup: (type, interactable) => {
       state.activeCloseupInteractable = interactable;
@@ -913,6 +924,18 @@ function updateFollowCamera(dt = 0.016) {
   const p = people?.player;
   if (!p) return;
 
+  if (debugCameraCloseup === 'front' || debugCameraCloseup === 'back') {
+    const baseAngle = p.facing + (debugCameraCloseup === 'front' ? 0.42 : Math.PI + 0.42);
+    const dist = 2.0;
+    camera.position.set(
+      p.pos.x + Math.sin(baseAngle) * dist,
+      1.35,
+      p.pos.z + Math.cos(baseAngle) * dist
+    );
+    camera.lookAt(p.pos.x, 1.05, p.pos.z);
+    return;
+  }
+
   const horiz = Math.cos(cameraPitch) * cameraDist;
   const vert = Math.sin(cameraPitch) * cameraDist + 1.35;
 
@@ -922,6 +945,33 @@ function updateFollowCamera(dt = 0.016) {
 
   targetCx = THREE.MathUtils.clamp(targetCx, WARD_BOUNDS.minX + 0.35, WARD_BOUNDS.maxX - 0.35);
   targetCz = THREE.MathUtils.clamp(targetCz, WARD_BOUNDS.minZ + 0.35, WARD_BOUNDS.maxZ - 0.35);
+
+  if (worldData?.cameraOccluders?.length) {
+    if (!updateFollowCamera._raycaster) {
+      updateFollowCamera._raycaster = new THREE.Raycaster();
+      updateFollowCamera._origin = new THREE.Vector3();
+      updateFollowCamera._dir = new THREE.Vector3();
+      updateFollowCamera._desired = new THREE.Vector3();
+    }
+    const raycaster = updateFollowCamera._raycaster;
+    const origin = updateFollowCamera._origin.set(p.pos.x, 1.45, p.pos.z);
+    const desired = updateFollowCamera._desired.set(targetCx, targetCy, targetCz);
+    const dir = updateFollowCamera._dir.subVectors(desired, origin);
+    const desiredDist = dir.length();
+    if (desiredDist > 0.05) {
+      dir.divideScalar(desiredDist);
+      raycaster.set(origin, dir);
+      raycaster.near = 0.05;
+      raycaster.far = desiredDist;
+      const hits = raycaster.intersectObjects(worldData.cameraOccluders, false);
+      if (hits.length > 0 && hits[0].distance < desiredDist) {
+        const safeDist = Math.max(1.15, hits[0].distance - 0.28);
+        targetCx = origin.x + dir.x * safeDist;
+        targetCy = Math.max(1.0, origin.y + dir.y * safeDist);
+        targetCz = origin.z + dir.z * safeDist;
+      }
+    }
+  }
 
   const targetLookX = p.pos.x - Math.sin(cameraYaw) * 1.4;
   const targetLookZ = p.pos.z - Math.cos(cameraYaw) * 1.4;
@@ -943,6 +993,11 @@ function updateFollowCamera(dt = 0.016) {
   let cx = smoothCamPos.x;
   let cy = smoothCamPos.y;
   let cz = smoothCamPos.z;
+  if (fx && fx.camPunch) {
+    cx += fx.camPunch.x;
+    cy += fx.camPunch.y;
+    cz += fx.camPunch.z;
+  }
   if (fx && fx.shakeIntensity > 0) {
     cx += (Math.random() - 0.5) * fx.shakeIntensity;
     cy += (Math.random() - 0.5) * fx.shakeIntensity;
@@ -958,11 +1013,12 @@ function updateNearestInteractable() {
   if (!p || !worldData) return;
 
   let best = null;
-  let bestDist = 2.35;
+  let bestDist = Infinity;
   for (const item of worldData.interactables) {
     if (item.cooldown > 0) continue;
     const d = Math.hypot(p.pos.x - item.pos.x, p.pos.z - item.pos.z);
-    if (d < bestDist) {
+    const maxRange = item.type === 'bed_raise' ? 3.4 : 2.35;
+    if (d < maxRange && d < bestDist) {
       bestDist = d;
       best = item;
     }
@@ -1037,10 +1093,9 @@ function animate(now) {
     state.elapsedTime += dt;
 
     if (state.mode === 'timed') {
-      state.timeLeft -= rawDt;
+      state.timeLeft = Math.max(0, state.timeLeft - rawDt);
       updateTimerUI();
       if (state.timeLeft <= 0) {
-        state.timeLeft = 0;
         triggerEndScreen();
         renderer.render(scene, camera);
         return;
@@ -1124,7 +1179,7 @@ async function init() {
           state.activeCloseupInteractable.cooldown = 18;
           state.activeCloseupInteractable = null;
         }
-        addScore(bonus, `翻亂${type === 'drawer' ? '抽屜' : '床旁櫃'} (${count})`, people?.player?.pos);
+        addScore(bonus, type === 'drawer' ? '大鬧護理站抽屜' : '翻亂病人床旁櫃', people?.player?.pos);
         handleMissionEvent({ type: 'context', contextType: type });
       }
     });
@@ -1222,6 +1277,63 @@ window.__WARD_DEBUG__ = {
       x: i.pos.x,
       z: i.pos.z,
       cooldown: i.cooldown
+    })),
+  setCameraCloseup: (mode = 'off') => {
+    debugCameraCloseup = mode === 'front' || mode === 'back' ? mode : 'off';
+    updateFollowCamera(0.016);
+    return debugCameraCloseup;
+  },
+  setPlayerWalking: (active) => {
+    debugForceWalking = !!active;
+    if (people?.player) {
+      people.player.forceWalk = debugForceWalking;
+    }
+    return debugForceWalking;
+  },
+  getLastAttackHitCount: () => (tools ? tools.lastAttackHitCount : 0),
+  triggerBedCatapult: (bedIdx = 0) => {
+    const item = (worldData?.interactables || []).find(
+      (i) => i.type === 'bed_raise' && (i.targetProp?.index === bedIdx || i.id === `ctx_bed_${bedIdx + 1}`)
+    );
+    if (!item || !tools || !people?.player) {
+      return { launched: false, bedIndex: bedIdx };
+    }
+    item.cooldown = 0;
+    const bedNpcBefore = (people.npcs || []).find((n) => n.bedIndex === bedIdx);
+    const wasBedridden = !!(bedNpcBefore && bedNpcBefore.isBedridden);
+    const bedPos = item.pos;
+    if (camera) {
+      const sideX = bedPos.x > 0 ? -3.0 : 3.0;
+      camera.position.set(bedPos.x + sideX, 2.5, bedPos.z + 2.8);
+      camera.lookAt(bedPos.x, 0.9, bedPos.z);
+    }
+    tools.executeContextAction(item, people.player.pos);
+    return { launched: wasBedridden, bedIndex: bedIdx };
+  },
+  getBedriddenStatus: () =>
+    (people?.npcs || [])
+      .filter((n) => n.bedIndex !== undefined)
+      .map((n) => ({
+        bedIndex: n.bedIndex,
+        isBedridden: !!n.isBedridden,
+        pos: { x: n.pos.x, y: n.pos.y, z: n.pos.z }
+      })),
+  getBedDebug: () =>
+    (worldData?.beds || []).map((b) => ({
+      index: b.index,
+      bedCode: b.bedCode,
+      deckY: b.deck.position.y,
+      restY: 0.45,
+      raised: !!b.raised,
+      pillarVisible: !!(b.pillar && b.pillar.visible)
+    })),
+  getFlyingBlankets: () =>
+    (people?.flyingBlankets || []).map((fb) => ({
+      visible: fb.mesh.visible,
+      opacity: fb.mesh.material ? fb.mesh.material.opacity : 1,
+      scale: fb.mesh.scale.x,
+      rotX: fb.mesh.rotation.x,
+      rotZ: fb.mesh.rotation.z
     }))
 };
 

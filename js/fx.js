@@ -25,6 +25,8 @@ export class FXManager {
     this.sprinklerTimer = 0;
     this.hitStopTimer = 0;
     this.shakeIntensity = 0;
+    this.camPunch = new THREE.Vector3();
+    this._nhisPaperTex = null;
 
     this._onSprinklerTriggered = null;
   }
@@ -38,7 +40,15 @@ export class FXManager {
   }
 
   addCameraShake(amount = 0.12) {
-    this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, amount));
+    this.shakeIntensity = Math.min(0.32, Math.max(this.shakeIntensity, amount));
+  }
+
+  addCameraPunch(dir, strength = 0.2) {
+    if (!dir) return;
+    this.camPunch.addScaledVector(dir, strength);
+    if (this.camPunch.length() > 0.35) {
+      this.camPunch.setLength(0.35);
+    }
   }
 
   spawnPopup(worldPos, text, color = '#fde047') {
@@ -48,19 +58,182 @@ export class FXManager {
 
     const sx = (_proj.x * 0.5 + 0.5) * window.innerWidth;
     const sy = (-_proj.y * 0.5 + 0.5) * window.innerHeight;
+    const sideDir = sx >= window.innerWidth * 0.5 ? 1 : -1;
 
     const el = document.createElement('div');
     el.className = 'comic-popup';
     el.textContent = text;
-    el.style.left = `${sx}px`;
+    el.style.left = `${sx + sideDir * 14}px`;
     el.style.top = `${sy}px`;
     el.style.color = color;
+    el.style.setProperty('--dx', `${sideDir * 45}px`);
     this.popupLayer.appendChild(el);
-    setTimeout(() => el.remove(), 860);
+    setTimeout(() => el.remove(), 660);
+  }
+
+  getNhisPaperTexture() {
+    if (this._nhisPaperTex) return this._nhisPaperTex;
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 160;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 128, 160);
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(2, 2, 124, 156);
+
+    ctx.fillStyle = '#94a3b8';
+    for (let y = 22; y < 134; y += 16) {
+      ctx.fillRect(14, y, y % 32 === 0 ? 78 : 98, 4);
+    }
+
+    // Bold, super-legible red 「核刪」 stamp
+    ctx.save();
+    ctx.translate(64, 82);
+    ctx.rotate(-0.2);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 7;
+    ctx.strokeRect(-48, -26, 96, 52);
+    ctx.fillStyle = '#dc2626';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('核刪', 0, 2);
+    ctx.restore();
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this._nhisPaperTex = tex;
+    return tex;
+  }
+
+  spawnContactSparks(pos, dir, count = 7) {
+    const geo = new THREE.BoxGeometry(0.03, 0.03, 0.22);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xfef3c7, transparent: true, opacity: 0.92 });
+    const baseDir = dir ? dir.clone().normalize() : new THREE.Vector3(0, 0, 1);
+    for (let i = 0; i < count; i++) {
+      const m = new THREE.Mesh(geo, mat.clone());
+      m.position.copy(pos);
+      const v = baseDir.clone().add(
+        new THREE.Vector3((Math.random() - 0.5) * 1.6, 0.2 + Math.random() * 0.9, (Math.random() - 0.5) * 1.6)
+      ).normalize();
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), v);
+      this.scene.add(m);
+      this.particles.push({
+        mesh: m,
+        vel: v.multiplyScalar(4.5 + Math.random() * 3.5),
+        rotVel: new THREE.Vector3(),
+        life: 0.16 + Math.random() * 0.08,
+        maxLife: 0.22,
+        gravity: 5,
+        fade: true
+      });
+    }
+  }
+
+  spawnDustPuff(pos, dir, count = 7) {
+    const geo = new THREE.SphereGeometry(0.09, 6, 6);
+    const baseDir = dir ? dir.clone().normalize() : new THREE.Vector3(0, 0, 1);
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.42 });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.copy(pos).add(new THREE.Vector3((Math.random() - 0.5) * 0.35, 0.12 + Math.random() * 0.2, (Math.random() - 0.5) * 0.35));
+      this.scene.add(m);
+      const spread = baseDir.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.1, 0.25 + Math.random() * 0.35, (Math.random() - 0.5) * 1.1)).normalize();
+      this.particles.push({
+        mesh: m,
+        vel: spread.multiplyScalar(2.2 + Math.random() * 1.8),
+        rotVel: new THREE.Vector3(),
+        life: 0.32 + Math.random() * 0.14,
+        maxLife: 0.42,
+        gravity: -0.4,
+        grow: 2.2,
+        fade: true
+      });
+    }
+  }
+
+  spawnLiquidSquirt(origin, dir, count = 14) {
+    const geo = new THREE.SphereGeometry(0.036, 6, 6);
+    const baseDir = dir ? dir.clone().normalize() : new THREE.Vector3(0, 0, 1);
+    const right = new THREE.Vector3(baseDir.z, 0, -baseDir.x).normalize();
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.78 });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.copy(origin)
+        .addScaledVector(baseDir, 0.85 + Math.random() * 0.15)
+        .addScaledVector(right, 0.18)
+        .add(new THREE.Vector3(0, 1.24, 0));
+      this.scene.add(m);
+      const spread = baseDir.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.28, 0.08 + Math.random() * 0.18, (Math.random() - 0.5) * 0.28)).normalize();
+      this.particles.push({
+        mesh: m,
+        vel: spread.multiplyScalar(6.8 + Math.random() * 3.0),
+        rotVel: new THREE.Vector3(),
+        life: 0.26 + Math.random() * 0.12,
+        maxLife: 0.36,
+        gravity: 8.5,
+        fade: true
+      });
+    }
+  }
+
+  spawnSmokePuff(pos, count = 6) {
+    const geo = new THREE.SphereGeometry(0.095, 7, 7);
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xdbeafe, transparent: true, opacity: 0.52 });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.copy(pos).add(new THREE.Vector3((Math.random() - 0.5) * 0.18, 0.04, (Math.random() - 0.5) * 0.18));
+      this.scene.add(m);
+      this.particles.push({
+        mesh: m,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 0.45, 1.05 + Math.random() * 0.75, (Math.random() - 0.5) * 0.45),
+        rotVel: new THREE.Vector3(),
+        life: 0.48 + Math.random() * 0.22,
+        maxLife: 0.65,
+        gravity: -0.6,
+        grow: 2.0,
+        fade: true
+      });
+    }
+  }
+
+  spawnShoutRipples(origin, dir) {
+    const baseDir = dir ? dir.clone().normalize() : new THREE.Vector3(0, 0, 1);
+    const bellPos = origin.clone().add(new THREE.Vector3(baseDir.x * 0.45, 1.42, baseDir.z * 0.45));
+    for (let i = 0; i < 4; i++) {
+      const geo = new THREE.RingGeometry(0.15, 0.195, 24);
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xf8fafc,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.56 - i * 0.09,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.copy(bellPos).addScaledVector(baseDir, i * 0.28);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), baseDir);
+      this.scene.add(m);
+      this.particles.push({
+        mesh: m,
+        vel: baseDir.clone().multiplyScalar(8.0 + i * 1.5),
+        rotVel: new THREE.Vector3(),
+        life: 0.28 + i * 0.05,
+        maxLife: 0.36,
+        gravity: 0,
+        grow: 6.5,
+        fade: true
+      });
+    }
   }
 
   spawnSparks(pos, count = 8, color = 0xfbbf24) {
-    const geo = new THREE.OctahedronGeometry(0.06, 0);
+    const geo = new THREE.OctahedronGeometry(0.05, 0);
     const mat = new THREE.MeshBasicMaterial({ color });
     for (let i = 0; i < count; i++) {
       const m = new THREE.Mesh(geo, mat);
@@ -69,68 +242,74 @@ export class FXManager {
       this.particles.push({
         mesh: m,
         vel: new THREE.Vector3(
-          (Math.random() - 0.5) * 6,
-          2 + Math.random() * 4,
-          (Math.random() - 0.5) * 6
+          (Math.random() - 0.5) * 5.5,
+          1.8 + Math.random() * 3.5,
+          (Math.random() - 0.5) * 5.5
         ),
         rotVel: new THREE.Vector3(8, 8, 8),
-        life: 0.45 + Math.random() * 0.25,
+        life: 0.38 + Math.random() * 0.2,
         gravity: 12
       });
     }
   }
 
   spawnPapers(origin, dir, count = 6) {
-    const geo = new THREE.PlaneGeometry(0.22, 0.3);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide });
+    const geo = new THREE.PlaneGeometry(0.36, 0.46);
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.getNhisPaperTexture(),
+      side: THREE.DoubleSide
+    });
     for (let i = 0; i < count; i++) {
       const m = new THREE.Mesh(geo, mat);
-      m.position.copy(origin).add(new THREE.Vector3(0, 1.2, 0));
+      m.position.copy(origin).add(new THREE.Vector3(dir.x * 0.35, 1.28, dir.z * 0.35));
       this.scene.add(m);
-      const spread = dir.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.9, 0.25 + Math.random() * 0.3, (Math.random() - 0.5) * 0.9)).normalize();
+      const spread = dir.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.42, 0.12 + Math.random() * 0.18, (Math.random() - 0.5) * 0.42)).normalize();
       this.particles.push({
         mesh: m,
-        vel: spread.multiplyScalar(7 + Math.random() * 4),
-        rotVel: new THREE.Vector3(Math.random() * 10, Math.random() * 10, Math.random() * 10),
-        life: 0.8 + Math.random() * 0.4,
-        gravity: 4.5
+        vel: spread.multiplyScalar(7.5 + Math.random() * 3.5),
+        rotVel: new THREE.Vector3(Math.random() * 9, Math.random() * 9, Math.random() * 9),
+        life: 0.72 + Math.random() * 0.32,
+        gravity: 3.8
       });
     }
   }
 
   spawnAlcoholMist(origin, dir, upgraded = false, onSlipCallback = null) {
-    const count = upgraded ? 16 : 10;
-    const geo = new THREE.SphereGeometry(0.08, 6, 6);
-    const mat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.7 });
+    const count = upgraded ? 22 : 16;
+    const geo = new THREE.SphereGeometry(0.068, 6, 6);
     for (let i = 0; i < count; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.56 });
       const m = new THREE.Mesh(geo, mat);
-      m.position.copy(origin).add(new THREE.Vector3(0, 1.15, 0));
+      m.position.copy(origin).add(new THREE.Vector3(dir.x * 0.45, 1.18, dir.z * 0.45));
       this.scene.add(m);
-      const spread = dir.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.6, (Math.random() - 0.3) * 0.25, (Math.random() - 0.5) * 0.6)).normalize();
+      const spread = dir.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.52, (Math.random() - 0.25) * 0.24, (Math.random() - 0.5) * 0.52)).normalize();
       this.particles.push({
         mesh: m,
-        vel: spread.multiplyScalar((upgraded ? 8.5 : 5.5) + Math.random() * 2.5),
+        vel: spread.multiplyScalar((upgraded ? 8.2 : 5.8) + Math.random() * 2.2),
         rotVel: new THREE.Vector3(),
-        life: 0.45 + Math.random() * 0.2,
-        gravity: 2.5
+        life: 0.38 + Math.random() * 0.18,
+        maxLife: 0.48,
+        gravity: 1.6,
+        grow: 1.85,
+        fade: true
       });
     }
 
-    // Wet floor puddle ahead of player
-    const dist = upgraded ? 2.6 : 1.9;
+    // Glossy wet floor puddle ahead of player
+    const dist = upgraded ? 2.4 : 1.8;
     const px = origin.x + dir.x * dist;
     const pz = origin.z + dir.z * dist;
-    this.spawnPuddle(px, pz, upgraded ? 1.55 : 1.15, onSlipCallback);
+    this.spawnPuddle(px, pz, upgraded ? 1.45 : 1.12, onSlipCallback);
   }
 
-  spawnPuddle(x, z, radius = 1.2, onSlip = null) {
+  spawnPuddle(x, z, radius = 1.1, onSlip = null) {
     const geo = new THREE.CircleGeometry(radius, 20);
     const mat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
+      color: 0xbae6fd,
       transparent: true,
-      opacity: 0.42,
-      roughness: 0.08,
-      metalness: 0.3
+      opacity: 0.48,
+      roughness: 0.04,
+      metalness: 0.35
     });
     const m = new THREE.Mesh(geo, mat);
     m.rotation.x = -Math.PI / 2;
@@ -148,13 +327,23 @@ export class FXManager {
 
   spawnLaserBeam(start, end) {
     const dist = start.distanceTo(end);
-    const geo = new THREE.CylinderGeometry(0.035, 0.035, dist, 8);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.9 });
+    const geo = new THREE.CylinderGeometry(0.018, 0.018, dist, 6);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xff2222, transparent: true, opacity: 0.96 });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.copy(start).lerp(end, 0.5);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3().subVectors(end, start).normalize());
     this.scene.add(mesh);
     this.beams.push({ mesh, life: 0.18 });
+
+    // Glowing red laser dot + visible rising heat smoke at contact point
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.065, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xff2222, transparent: true, opacity: 0.98 })
+    );
+    dot.position.copy(end);
+    this.scene.add(dot);
+    this.beams.push({ mesh: dot, life: 0.24 });
+    this.spawnSmokePuff(end, 6);
   }
 
   igniteTarget(targetObj) {
@@ -180,14 +369,27 @@ export class FXManager {
     return false;
   }
 
-  spawnRing(pos, maxRadius = 4.0, color = 0xf59e0b, duration = 0.42) {
-    const geo = new THREE.RingGeometry(0.25, 0.45, 28);
-    const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+  spawnRing(pos, maxRadius = 2.4, color = 0xf59e0b, duration = 0.45) {
+    const cappedRadius = Math.min(2.4, Math.max(0.8, maxRadius));
+    const geo = new THREE.RingGeometry(0.82, 1.0, 32);
+    const mat = new THREE.MeshBasicMaterial({
+      color,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      blending: THREE.AdditiveBlending
+    });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(pos.x, 0.08, pos.z);
+    const yOffset = 0.035 + (this._ringLayer++ % 12) * 0.012;
+    mesh.position.set(pos.x, yOffset, pos.z);
+    mesh.scale.set(0.35, 0.35, 1);
     this.scene.add(mesh);
-    this.rings.push({ mesh, life: duration, maxLife: duration, maxRadius });
+    this.rings.push({ mesh, life: duration, maxLife: duration, maxRadius: cappedRadius });
   }
 
   update(dt, camera, sprinklers = []) {
@@ -199,6 +401,12 @@ export class FXManager {
 
     if (this.shakeIntensity > 0) {
       this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 0.9);
+    }
+
+    if (this.camPunch.lengthSq() > 0.00001) {
+      this.camPunch.multiplyScalar(Math.exp(-16 * dt));
+    } else {
+      this.camPunch.set(0, 0, 0);
     }
 
     // Particles
@@ -215,6 +423,13 @@ export class FXManager {
       p.mesh.rotation.x += p.rotVel.x * dt;
       p.mesh.rotation.y += p.rotVel.y * dt;
       p.mesh.rotation.z += p.rotVel.z * dt;
+      if (p.grow) {
+        const s = 1 + p.grow * dt;
+        p.mesh.scale.multiplyScalar(s);
+      }
+      if (p.fade && p.maxLife && p.mesh.material) {
+        p.mesh.material.opacity = Math.max(0, (p.life / p.maxLife) * 0.65);
+      }
       if (p.mesh.position.y < 0.03) {
         p.mesh.position.y = 0.03;
         p.vel.y *= -0.35;
@@ -231,9 +446,9 @@ export class FXManager {
         continue;
       }
       const prog = 1 - r.life / r.maxLife;
-      const s = 1 + prog * r.maxRadius * 2;
+      const s = 0.35 + prog * (r.maxRadius - 0.35);
       r.mesh.scale.set(s, s, 1);
-      r.mesh.material.opacity = (1 - prog) * 0.85;
+      r.mesh.material.opacity = (1 - prog) * 0.78;
     }
 
     // Beams
