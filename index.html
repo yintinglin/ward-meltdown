@@ -77,48 +77,44 @@
     <div id="bubble-layer"></div>
     <div id="popup-layer"></div>
 
-    <!-- Top Left: Score, Stress & Missions -->
-    <div class="hud-top-left">
-      <div class="hud-pill score-pill">
-        <div class="pill-label">累計損失 / 震驚值</div>
-        <div id="hud-score" class="score-value">$0</div>
-      </div>
+    <!-- Slim Single-Row Top Bar -->
+    <div class="hud-top-bar">
+      <div class="hud-top-left">
+        <div class="hud-pill score-pill">
+          <span id="hud-score" class="score-value">$0</span>
+        </div>
 
-      <div id="stress-panel" class="hud-pill stress-pill">
-        <div class="stress-header">
-          <span class="pill-label">主治醫師壓力值</span>
+        <div id="stress-panel" class="hud-pill stress-pill">
+          <span class="stress-icon" aria-hidden="true">💢</span>
+          <div class="stress-track">
+            <div id="stress-bar" class="stress-fill"></div>
+          </div>
           <span id="stress-pct" class="stress-pct">100%</span>
         </div>
-        <div class="stress-track">
-          <div id="stress-bar" class="stress-fill"></div>
+      </div>
+
+      <div class="hud-top-right">
+        <div class="hud-pill timer-pill">
+          <span id="hud-timer" class="timer-value">2:00</span>
         </div>
-        <div id="rampage-label" class="rampage-status hidden">主治暴走中 威力加倍</div>
-      </div>
-
-      <div class="missions-panel">
-        <div class="missions-title">今日不查房任務</div>
-        <div id="missions-list" class="missions-list"></div>
+        <button id="btn-mute" class="hud-icon-btn" title="靜音 / 開啟音效" aria-label="靜音">🔊</button>
+        <button id="btn-pause" class="hud-icon-btn" title="暫停" aria-label="暫停">⏸</button>
       </div>
     </div>
 
-    <!-- Top Right: Timer & System Controls -->
-    <div class="hud-top-right">
-      <div class="hud-pill timer-pill">
-        <div class="pill-label">查房倒數</div>
-        <div id="hud-timer" class="timer-value">2:00</div>
-      </div>
-      <button id="btn-mute" class="hud-icon-btn" title="靜音 / 開啟音效" aria-label="靜音">🔊</button>
-      <button id="btn-pause" class="hud-icon-btn" title="暫停" aria-label="暫停">⏸</button>
+    <!-- Collapsible Mission Capsule (Top-Left below top bar) -->
+    <div class="missions-panel">
+      <button id="missions-toggle" class="missions-capsule" type="button" aria-expanded="false">
+        <span id="missions-capsule-text">任務 0/3 ▾</span>
+      </button>
+      <div id="missions-list" class="missions-list hidden"></div>
     </div>
 
-    <!-- Mid Left: Combo, Toasts & Rampage Banner -->
+    <!-- Mid Left: Combo & Compact Toasts -->
     <div class="hud-mid-left">
       <div id="combo-badge" class="combo-badge hidden">
         <span id="combo-count" class="combo-num">0</span>
         <span class="combo-text">連鬧</span>
-      </div>
-      <div id="rampage-banner" class="rampage-banner hidden">
-        🔥 壓力爆表！主治暴走中 威力加倍 🔥
       </div>
       <div id="toast-area" class="toast-area"></div>
     </div>

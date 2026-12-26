@@ -47,7 +47,8 @@ const hudScoreEl = document.getElementById('hud-score');
 const stressPanel = document.getElementById('stress-panel');
 const stressPctEl = document.getElementById('stress-pct');
 const stressBarEl = document.getElementById('stress-bar');
-const rampageLabelEl = document.getElementById('rampage-label');
+const missionsToggleBtn = document.getElementById('missions-toggle');
+const missionsCapsuleTextEl = document.getElementById('missions-capsule-text');
 const missionsListEl = document.getElementById('missions-list');
 
 const hudTimerEl = document.getElementById('hud-timer');
@@ -56,7 +57,6 @@ const btnPause = document.getElementById('btn-pause');
 
 const comboBadgeEl = document.getElementById('combo-badge');
 const comboCountEl = document.getElementById('combo-count');
-const rampageBannerEl = document.getElementById('rampage-banner');
 const toastAreaEl = document.getElementById('toast-area');
 
 const toolBarEl = document.getElementById('tool-bar');
@@ -125,6 +125,7 @@ const state = {
   completedMissionsCount: 0,
   activeMissions: [],
   missionDeck: [],
+  missionsExpanded: false,
   nearestInteractable: null,
   activeCloseupInteractable: null,
   lastEndSummary: null,
@@ -138,6 +139,7 @@ let cameraDist = 4.4;
 let titleOrbitAngle = 0;
 let debugCameraCloseup = 'off';
 let debugForceWalking = false;
+let forcedWorldVel = null;
 const smoothCamPos = new THREE.Vector3(0, 3.3, 9.5);
 const smoothCamLook = new THREE.Vector3(0, 1.35, 0);
 let camInitialized = false;
@@ -188,16 +190,14 @@ function updateScoreUI() {
 
 function updateStressUI() {
   if (stressPctEl) {
-    stressPctEl.textContent = state.isRampage ? '暴走中' : `${Math.round(state.stress)}%`;
+    stressPctEl.textContent = state.isRampage ? '暴走' : `${Math.round(state.stress)}%`;
   }
   if (stressBarEl) {
     const pct = state.isRampage ? (state.rampageTimer / RAMPAGE_DURATION_SEC) * 100 : state.stress;
     stressBarEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
   }
   if (stressPanel) stressPanel.classList.toggle('rampage-active', state.isRampage);
-  if (rampageLabelEl) rampageLabelEl.classList.toggle('hidden', !state.isRampage);
   if (rampageVignette) rampageVignette.classList.toggle('hidden', !state.isRampage);
-  if (rampageBannerEl) rampageBannerEl.classList.toggle('hidden', !state.isRampage);
 }
 
 function updateTimerUI() {
@@ -279,10 +279,28 @@ function drawNextMission() {
 function initMissions() {
   state.missionDeck = [...MISSIONS_POOL].sort(() => Math.random() - 0.5);
   state.activeMissions = [drawNextMission(), drawNextMission(), drawNextMission()];
+  state.missionsExpanded = false;
   renderMissionsUI();
 }
 
+function updateMissionCapsuleUI() {
+  if (missionsCapsuleTextEl) {
+    const count = state.completedMissionsCount;
+    const arrow = state.missionsExpanded ? '▴' : '▾';
+    missionsCapsuleTextEl.textContent = count <= 3
+      ? `任務 ${count}/3 ${arrow}`
+      : `任務 ${count}✓ ${arrow}`;
+  }
+  if (missionsToggleBtn) {
+    missionsToggleBtn.setAttribute('aria-expanded', state.missionsExpanded ? 'true' : 'false');
+  }
+  if (missionsListEl) {
+    missionsListEl.classList.toggle('hidden', !state.missionsExpanded);
+  }
+}
+
 function renderMissionsUI() {
+  updateMissionCapsuleUI();
   if (!missionsListEl) return;
   missionsListEl.innerHTML = '';
   for (const m of state.activeMissions) {
@@ -367,7 +385,6 @@ function triggerRampage() {
   }
   fx?.addCameraShake(0.2);
   if (sound) sound.playRampageStart();
-  showToast('🔥 主治暴走中！威力與分數 1.5 倍！');
   updateStressUI();
   refreshToolBarUI();
 }
@@ -412,6 +429,7 @@ function resetWorldEntities() {
   rapierWorld = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   worldData = buildWardWorld(scene, RAPIER, rapierWorld, quality);
   people = new PeopleManager(scene, bubbleLayer);
+  people.setWorldData(worldData);
   people.spawnAll();
   people.spawnBedPatients(worldData.beds);
   fx = new FXManager(scene, popupLayer, sprinklerVignette);
@@ -470,6 +488,7 @@ function startMode(mode = 'timed') {
   cameraDist = 4.4;
   camInitialized = false;
   smoothMoveVel.set(0, 0);
+  forcedWorldVel = null;
   state.phase = 'playing';
 
   titleScreen.classList.add('hidden');
@@ -661,6 +680,13 @@ function bindEvents() {
       applyMobileAimAssist();
       tools.executeAttack(people.player.pos, people.player.facing, state.isRampage);
     }
+  });
+
+  missionsToggleBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.missionsExpanded = !state.missionsExpanded;
+    updateMissionCapsuleUI();
+    if (sound) sound.playUiClick();
   });
 
   contextBtn?.addEventListener('click', (e) => {
@@ -880,8 +906,22 @@ function updatePlayerMovement(dt) {
   const len = Math.hypot(moveX, moveZ);
   let targetVx = 0;
   let targetVz = 0;
+  let hasInput = false;
 
-  if (len > 0.05) {
+  if (forcedWorldVel) {
+    targetVx = forcedWorldVel.vx;
+    targetVz = forcedWorldVel.vz;
+    const speedMag = Math.hypot(targetVx, targetVz);
+    hasInput = speedMag > 0.05;
+    if (hasInput) {
+      const targetYaw = Math.atan2(targetVx, targetVz);
+      let diff = targetYaw - p.facing;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      p.facing += diff * Math.min(1, dt * 15);
+    }
+  } else if (len > 0.05) {
+    hasInput = true;
     const mag = Math.min(1, len);
     const nx = (moveX / len) * mag;
     const nz = (moveZ / len) * mag;
@@ -903,18 +943,41 @@ function updatePlayerMovement(dt) {
   }
 
   // Silky-smooth acceleration & deceleration
-  const accelRate = len > 0.05 ? 16 : 14;
+  const accelRate = hasInput ? 16 : 14;
   const blend = 1 - Math.exp(-accelRate * dt);
   smoothMoveVel.x += (targetVx - smoothMoveVel.x) * blend;
   smoothMoveVel.y += (targetVz - smoothMoveVel.y) * blend;
 
+  const resolve = worldData?.resolveCircleCollision;
   if (smoothMoveVel.lengthSq() > 0.002) {
     p.vel.set(smoothMoveVel.x, 0, smoothMoveVel.y);
-    p.pos.addScaledVector(p.vel, dt);
+    if (resolve) {
+      const dx = p.vel.x * dt;
+      const dz = p.vel.z * dt;
+      const prevX = p.pos.x;
+      p.pos.x += dx;
+      resolve(p.pos, 0.38);
+      if (Math.abs((p.pos.x - prevX) - dx) > 1e-4 && Math.abs(dx) > 1e-5) {
+        smoothMoveVel.x = 0;
+        p.vel.x = 0;
+      }
+      const prevZ = p.pos.z;
+      p.pos.z += dz;
+      resolve(p.pos, 0.38);
+      if (Math.abs((p.pos.z - prevZ) - dz) > 1e-4 && Math.abs(dz) > 1e-5) {
+        smoothMoveVel.y = 0;
+        p.vel.z = 0;
+      }
+    } else {
+      p.pos.addScaledVector(p.vel, dt);
+    }
     p.pos.x = THREE.MathUtils.clamp(p.pos.x, WARD_BOUNDS.minX + 0.65, WARD_BOUNDS.maxX - 0.65);
     p.pos.z = THREE.MathUtils.clamp(p.pos.z, WARD_BOUNDS.minZ + 0.65, WARD_BOUNDS.maxZ - 0.65);
   } else {
     p.vel.set(0, 0, 0);
+    if (resolve) {
+      resolve(p.pos, 0.38);
+    }
   }
 
   p.group.rotation.y = p.facing;
@@ -1051,6 +1114,7 @@ function checkBrokenProps() {
 }
 
 let lastFrameTime = performance.now();
+let debugFreeze = false;
 
 function animate(now) {
   requestAnimationFrame(animate);
@@ -1082,6 +1146,11 @@ function animate(now) {
 
   if (state.phase === 'ended') {
     replay?.updatePlayback(rawDt, people, worldData?.props, camera);
+    renderer.render(scene, camera);
+    return;
+  }
+
+  if (debugFreeze) {
     renderer.render(scene, camera);
     return;
   }
@@ -1278,6 +1347,40 @@ window.__WARD_DEBUG__ = {
       z: i.pos.z,
       cooldown: i.cooldown
     })),
+  setDebugFreeze: (on) => {
+    debugFreeze = !!on;
+    return debugFreeze;
+  },
+  getPoseDebug: () => {
+    const p = people?.player;
+    if (!p) return null;
+    const v = new THREE.Vector3();
+    const bone = (name) => {
+      const b = p.bones?.[name];
+      if (!b) return null;
+      b.getWorldPosition(v);
+      return { x: +v.x.toFixed(3), y: +v.y.toFixed(3), z: +v.z.toFixed(3), rx: +b.rotation.x.toFixed(3), ry: +b.rotation.y.toFixed(3), rz: +b.rotation.z.toFixed(3) };
+    };
+    const chair = people.heldToolMeshes?.chair;
+    let chairPos = null;
+    if (chair) {
+      chair.getWorldPosition(v);
+      chairPos = { x: +v.x.toFixed(3), y: +v.y.toFixed(3), z: +v.z.toFixed(3), visible: chair.visible };
+    }
+    return {
+      animState: p.animState,
+      attackTimer: p.attackTimer,
+      attackDuration: p.attackDuration,
+      activeToolId: p.activeToolId,
+      facing: p.facing,
+      head: bone("head"),
+      rHand: bone("rHand"),
+      lHand: bone("lHand"),
+      rUpperArm: bone("rUpperArm"),
+      chair: chairPos,
+      containerVisible: people.heldToolContainer?.visible
+    };
+  },
   setCameraCloseup: (mode = 'off') => {
     debugCameraCloseup = mode === 'front' || mode === 'back' ? mode : 'off';
     updateFollowCamera(0.016);
@@ -1289,6 +1392,41 @@ window.__WARD_DEBUG__ = {
       people.player.forceWalk = debugForceWalking;
     }
     return debugForceWalking;
+  },
+  getPlayerPos: () => (people?.player ? { x: people.player.pos.x, z: people.player.pos.z } : null),
+  getSolidObstacles: () =>
+    (worldData?.solidObstacles || []).map((o) => ({
+      id: o.id,
+      kind: o.kind,
+      minX: o.minX,
+      maxX: o.maxX,
+      minZ: o.minZ,
+      maxZ: o.maxZ
+    })),
+  setForcedWorldVelocity: (vx, vz) => {
+    if (vx == null || vz == null || !Number.isFinite(vx) || !Number.isFinite(vz)) {
+      forcedWorldVel = null;
+      return null;
+    }
+    forcedWorldVel = { vx: Number(vx), vz: Number(vz) };
+    return { ...forcedWorldVel };
+  },
+  getLaserDebug: () => {
+    let tip = null;
+    if (people?.laserTipAnchor) {
+      people.syncPlayerHeldTool?.();
+      people.laserTipAnchor.updateMatrixWorld(true);
+      const v = new THREE.Vector3();
+      people.laserTipAnchor.getWorldPosition(v);
+      tip = { x: v.x, y: v.y, z: v.z };
+    }
+    const last = fx?.lastLaserBeam;
+    return {
+      tip,
+      beamStart: last?.start ? { x: last.start.x, y: last.start.y, z: last.start.z } : null,
+      beamEnd: last?.end ? { x: last.end.x, y: last.end.y, z: last.end.z } : null,
+      active: Boolean(last?.active)
+    };
   },
   getLastAttackHitCount: () => (tools ? tools.lastAttackHitCount : 0),
   triggerBedCatapult: (bedIdx = 0) => {

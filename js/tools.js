@@ -422,18 +422,25 @@ export class ToolSystem {
 
   _execLaser(origin, dir, tool, upgraded, varietyMult) {
     this.sound.playLaserZap();
-    const right = new THREE.Vector3(dir.z, 0, -dir.x).normalize();
-    const start = origin.clone()
-      .addScaledVector(dir, 0.42)
-      .addScaledVector(right, 0.22)
-      .add(new THREE.Vector3(0, 1.24, 0));
+    this.people?.syncPlayerHeldTool?.();
+    const tipAnchor =
+      this.people?.laserTipAnchor ||
+      this.people?.heldToolMeshes?.laser?.userData?.tipAnchor ||
+      null;
+    const start = new THREE.Vector3();
+    if (tipAnchor) {
+      tipAnchor.updateMatrixWorld(true);
+      tipAnchor.getWorldPosition(start);
+    } else {
+      start.copy(origin).add(new THREE.Vector3(0, 1.24, 0));
+    }
     const range = 7.5;
     const npcTargets = this._findClosestFrontNpcs(origin, dir, range, 0.72, 1);
 
     if (npcTargets.length > 0) {
       const { npc, tPos } = npcTargets[0];
       const end = tPos.clone().add(new THREE.Vector3(0, 1.38, 0));
-      this.fx.spawnLaserBeam(start, end);
+      this.fx.spawnLaserBeam(start, end, tipAnchor);
       const sprinklerTriggered = this.fx.igniteTarget(npc);
       if (npc.isBedridden) {
         this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
@@ -469,7 +476,7 @@ export class ToolSystem {
 
     if (bestProp) {
       const end = bestProp.mesh.position.clone().add(new THREE.Vector3(0, 0.3, 0));
-      this.fx.spawnLaserBeam(start, end);
+      this.fx.spawnLaserBeam(start, end, tipAnchor);
       const sprinklerTriggered = this.fx.igniteTarget(bestProp);
       this._applyPropImpulse(bestProp, new THREE.Vector3(dir.x * 8, 4, dir.z * 8), 2.0);
       this._awardHit(bestProp.value * 0.6, varietyMult, '點火！', end.clone().add(new THREE.Vector3(0, 0.5, 0)), '#fb923c');
@@ -481,8 +488,8 @@ export class ToolSystem {
       }
       this.fx.triggerHitStop(0.04);
     } else {
-      const end = start.clone().addScaledVector(dir, range);
-      this.fx.spawnLaserBeam(start, end);
+      const end = start.clone().addScaledVector(dir, 6.0);
+      this.fx.spawnLaserBeam(start, end, tipAnchor);
     }
   }
 

@@ -30,6 +30,61 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   const sprinklers = [];
   const lights = [];
   const cameraOccluders = [];
+  const solidObstacles = [];
+  const dynamicObstacles = [];
+
+  function addSolidObstacle(id, kind, minX, maxX, minZ, maxZ) {
+    const obs = { id, kind, minX, maxX, minZ, maxZ, _inactive: false };
+    solidObstacles.push(obs);
+    return obs;
+  }
+
+  function addStaticBoxObstacle(id, kind, w, d, x, z) {
+    return addSolidObstacle(id, kind, x - w * 0.5, x + w * 0.5, z - d * 0.5, z + d * 0.5);
+  }
+
+  function addDynamicObstacle(prop, kind, halfX, halfZ, halfY = 0.4, idOverride = null) {
+    const x = prop.mesh.position.x;
+    const z = prop.mesh.position.z;
+    const obs = addSolidObstacle(
+      idOverride || prop.id,
+      kind,
+      x - halfX,
+      x + halfX,
+      z - halfZ,
+      z + halfZ
+    );
+    dynamicObstacles.push({ obs, prop, halfX, halfY, halfZ });
+    return obs;
+  }
+
+  function resolveCircleCollision(pos, radius = 0.38) {
+    for (let pass = 0; pass < 4; pass++) {
+      let moved = false;
+      for (let i = 0; i < solidObstacles.length; i++) {
+        const o = solidObstacles[i];
+        if (o._inactive) continue;
+        const eMinX = o.minX - radius;
+        const eMaxX = o.maxX + radius;
+        const eMinZ = o.minZ - radius;
+        const eMaxZ = o.maxZ + radius;
+        if (pos.x > eMinX && pos.x < eMaxX && pos.z > eMinZ && pos.z < eMaxZ) {
+          const penLeft = pos.x - eMinX;
+          const penRight = eMaxX - pos.x;
+          const penTop = pos.z - eMinZ;
+          const penBottom = eMaxZ - pos.z;
+          const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+          if (minPen === penLeft) pos.x = eMinX;
+          else if (minPen === penRight) pos.x = eMaxX;
+          else if (minPen === penTop) pos.z = eMinZ;
+          else pos.z = eMaxZ;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+    return pos;
+  }
 
   const shadowMapSize = quality === 'low' ? 1024 : 2048;
 
@@ -182,6 +237,10 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   addStaticBox(26.4, 3.6, 0.3, 0, 1.8, 10.15, wallMat);  // South
   addStaticBox(0.3, 3.6, 20.4, -13.15, 1.8, 0, accentWallMat); // West (Walnut slats feature wall)
   addStaticBox(0.3, 3.6, 20.4, 13.15, 1.8, 0, wallMat); // East
+  addStaticBoxObstacle('wall_north', 'wall', 26.4, 0.3, 0, -10.15);
+  addStaticBoxObstacle('wall_south', 'wall', 26.4, 0.3, 0, 10.15);
+  addStaticBoxObstacle('wall_west', 'wall', 0.3, 20.4, -13.15, 0);
+  addStaticBoxObstacle('wall_east', 'wall', 0.3, 20.4, 13.15, 0);
 
   // Slate-blue wainscoting + dark baseboards on perimeter walls
   const addWainscot = (w, d, x, z) => {
@@ -241,6 +300,8 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   // Low partition dividers (keep sightlines open)
   addStaticBox(5.5, 2.8, 0.22, -8.5, 1.4, -3.4, accentWallMat); // Conference room partial divider
   addStaticBox(4.8, 2.6, 0.22, -8.8, 1.3, 3.8, wallMat);        // Pantry partial divider
+  addStaticBoxObstacle('divider_conference', 'divider', 5.5, 0.22, -8.5, -3.4);
+  addStaticBoxObstacle('divider_pantry', 'divider', 4.8, 0.22, -8.8, 3.8);
 
   // --------------------------------------------------------------------------
   // 8F Ward Room Half-Partitions (clean low half-walls <= 1.35m total height,
@@ -294,6 +355,11 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   // South 8F Ward bay partitions (z = 3.3) with two wide open doorways (3.2m & 3.5m wide)
   addWardPartition(1.7, 0.18, 3.35, 3.3);    // x: 2.5 .. 4.2
   addWardPartition(2.0, 0.18, 8.4, 3.3);     // x: 7.4 .. 9.4
+
+  addStaticBoxObstacle('partition_north_1', 'partition', 1.7, 0.18, 3.35, -3.3);
+  addStaticBoxObstacle('partition_north_2', 'partition', 2.0, 0.18, 8.4, -3.3);
+  addStaticBoxObstacle('partition_south_1', 'partition', 1.7, 0.18, 3.35, 3.3);
+  addStaticBoxObstacle('partition_south_2', 'partition', 2.0, 0.18, 8.4, 3.3);
 
   // Wall-mounted alcohol hand-rub dispensers near 8F ward room entrances
   function addHandRubDispenser(x, y, z, rotY = 0) {
@@ -385,6 +451,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   scene.add(confSign);
 
   // Potted Indoor Plants & Wall-Mounted Fire Extinguisher
+  let plantCount = 0;
   const addPottedPlant = (px, pz) => {
     const pg = new THREE.Group();
     pg.position.set(px, 0, pz);
@@ -412,6 +479,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
     topLeaf.castShadow = true;
     pg.add(topLeaf);
     scene.add(pg);
+    addStaticBoxObstacle(`plant_${++plantCount}`, 'plant', 0.50, 0.50, px, pz);
   };
 
   addPottedPlant(-5.3, -3.2);
@@ -506,6 +574,8 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   addStaticBox(3.42, 0.08, 1.02, -1.6, 0.96, -2.0, woodTrimMat, false);
   addStaticBox(1.16, 0.06, 5.26, -3.2, 1.03, 0.2, marbleMat);
   addStaticBox(3.46, 0.06, 1.06, -1.6, 1.03, -2.0, marbleMat);
+  addStaticBoxObstacle('counter_west', 'counter', 1.16, 5.26, -3.2, 0.2);
+  addStaticBoxObstacle('counter_north', 'counter', 3.46, 1.06, -1.6, -2.0);
 
   // Nursing station sign (crisp CanvasTexture)
   const signMesh = new THREE.Mesh(
@@ -647,6 +717,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   });
 
   // 2 Wheeled Chart Carts (病歷推車)
+  let cartCount = 0;
   function createChartCart(cx, cz) {
     const g = new THREE.Group();
     const frame = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.85, 0.46), metalMat);
@@ -668,6 +739,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       value: 35000
     });
     addContactShadow(cx, cz, 0.95, 0.72, cartProp);
+    addDynamicObstacle(cartProp, 'cart', 0.34, 0.24, 0.52, `cart_${++cartCount}`);
     return cartProp;
   }
   createChartCart(-0.4, 0.8);
@@ -695,7 +767,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   interactables.push({
     id: 'ctx_drawer',
     type: 'drawer',
-    label: '翻亂護理站抽屜',
+    label: '翻抽屜',
     pos: new THREE.Vector3(-2.1, 0, 1.4),
     mesh: drawerGroup,
     used: false,
@@ -802,6 +874,14 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
     const bd = isRotated90 ? 0.6 : 1.1;
     const bedBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(cfg.x, 0.5, cfg.z));
     world.createCollider(RAPIER.ColliderDesc.cuboid(bw, 0.5, bd), bedBody);
+    addStaticBoxObstacle(
+      `bed_${idx + 1}`,
+      'bed',
+      isRotated90 ? 2.18 : 1.12,
+      isRotated90 ? 1.12 : 2.18,
+      cfg.x,
+      cfg.z
+    );
 
     const bedObj = {
       id: `bed_${idx + 1}`,
@@ -824,7 +904,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
     interactables.push({
       id: `ctx_bed_${idx + 1}`,
       type: 'bed_raise',
-      label: '把病床升到最高',
+      label: '升床',
       pos: new THREE.Vector3(cfg.x, 0, cfg.z),
       mesh: deck,
       used: false,
@@ -871,11 +951,12 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       value: 18000
     });
     addContactShadow(cfg.x + ivOffset.x, cfg.z + ivOffset.z, 0.65, 0.65, ivProp);
+    addDynamicObstacle(ivProp, 'iv_pole', 0.14, 0.14, 0.92, `iv_pole_${idx + 1}`);
 
     interactables.push({
       id: `ctx_iv_${idx + 1}`,
       type: 'iv_push',
-      label: '推點滴架去撞人',
+      label: '推點滴',
       pos: ivProp.initialPos.clone(),
       mesh: ivGroup,
       used: false,
@@ -903,11 +984,12 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       value: 16000
     });
     addContactShadow(cfg.x + cabOffset.x, cfg.z + cabOffset.z, 0.78, 0.72, cabProp);
+    addDynamicObstacle(cabProp, 'cabinet', 0.25, 0.225, 0.36, `cabinet_${idx + 1}`);
 
     interactables.push({
       id: `ctx_cab_${idx + 1}`,
       type: 'cabinet',
-      label: '翻亂病人床旁櫃',
+      label: '翻床旁櫃',
       pos: cabProp.initialPos.clone(),
       mesh: cabGroup,
       used: false,
@@ -934,7 +1016,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       box.add(scr);
       ecgGroup.add(box);
 
-      addDynamicProp({
+      const ecgProp = addDynamicProp({
         mesh: ecgGroup,
         halfExtents: { x: 0.2, y: 0.68, z: 0.18 },
         x: cfg.x + 1.1,
@@ -945,6 +1027,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
         tag: 'ecg',
         value: 65000
       });
+      addDynamicObstacle(ecgProp, 'monitor', 0.2, 0.18, 0.68, `ecg_${idx + 1}`);
     }
   });
 
@@ -961,6 +1044,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
 
   // Conference Table (static)
   addStaticBox(3.4, 0.76, 1.5, -8.8, 0.38, -6.8, accentWallMat, true, false);
+  addStaticBoxObstacle('table_conference', 'table', 3.4, 1.5, -8.8, -6.8);
 
   // Projector on conference table (dynamic)
   const proj = new THREE.Mesh(
@@ -1048,12 +1132,13 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       value: isExec ? 38000 : 12000
     });
     addContactShadow(cx, cz, 0.72, 0.72, chairProp);
+    addDynamicObstacle(chairProp, 'chair', 0.25, 0.25, 0.46, `chair_conf_${idx + 1}`);
 
     if (isExec) {
       interactables.push({
         id: 'ctx_exec_chair',
         type: 'exec_chair',
-        label: '抽走主管的椅子',
+        label: '抽椅子',
         pos: chairProp.initialPos.clone(),
         mesh: cg,
         used: false,
@@ -1081,7 +1166,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
   jug.position.y = 0.54;
   wdGroup.add(jug);
 
-  addDynamicProp({
+  const wdProp = addDynamicProp({
     mesh: wdGroup,
     halfExtents: { x: 0.22, y: 0.65, z: 0.22 },
     x: -11.4, y: 0.68, z: 5.6,
@@ -1090,13 +1175,14 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
     tag: 'water_dispenser',
     value: 24000
   });
+  addDynamicObstacle(wdProp, 'dispenser', 0.22, 0.22, 0.65, 'water_dispenser');
 
   // Medication cart & supply boxes
   const medCart = new THREE.Mesh(
     new THREE.BoxGeometry(0.85, 0.95, 0.5),
     new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.45 })
   );
-  addDynamicProp({
+  const medCartProp = addDynamicProp({
     mesh: medCart,
     halfExtents: { x: 0.425, y: 0.475, z: 0.25 },
     x: -7.5, y: 0.5, z: 7.2,
@@ -1105,6 +1191,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
     tag: 'med_cart',
     value: 48000
   });
+  addDynamicObstacle(medCartProp, 'cart', 0.425, 0.25, 0.475, 'med_cart');
 
   // Trash bins & visitor stools scattered in corridor/pantry
   const binCoords = [
@@ -1120,7 +1207,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       new THREE.CylinderGeometry(0.18, 0.15, 0.48, 12),
       new THREE.MeshStandardMaterial({ color: idx % 2 === 0 ? 0xfbbf24 : 0x64748b, roughness: 0.6 })
     );
-    addDynamicProp({
+    const binProp = addDynamicProp({
       mesh: bin,
       halfExtents: { x: 0.18, y: 0.24, z: 0.18 },
       shape: 'cylinder',
@@ -1130,6 +1217,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       tag: 'trash_bin',
       value: 9000
     });
+    addDynamicObstacle(binProp, 'trash_bin', 0.18, 0.18, 0.24, `trash_bin_${idx + 1}`);
   });
 
   // Extra hallway visitor chairs (multi-part 3D chairs) & supply crates to ensure 60+ dynamic props
@@ -1168,6 +1256,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       value: 11000
     });
     addContactShadow(1.5 + (i % 4) * 2.2, i < 4 ? -2.2 : 2.2, 0.65, 0.65, vChair);
+    addDynamicObstacle(vChair, 'chair', 0.22, 0.22, 0.4, `chair_visitor_${i + 1}`);
   }
 
   for (let i = 0; i < 6; i++) {
@@ -1175,7 +1264,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       new THREE.BoxGeometry(0.36, 0.28, 0.3),
       new THREE.MeshStandardMaterial({ map: i % 2 === 0 ? gloveTex : wipeTex, roughness: 0.65 })
     );
-    addDynamicProp({
+    const crateProp = addDynamicProp({
       mesh: crate,
       halfExtents: { x: 0.18, y: 0.14, z: 0.15 },
       x: -9.5 + (i % 3) * 0.9,
@@ -1186,6 +1275,7 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
       tag: 'supply_box',
       value: 11000
     });
+    addDynamicObstacle(crateProp, 'supply_box', 0.18, 0.15, 0.14, `supply_box_${i + 1}`);
   }
 
   // --------------------------------------------------------------------------
@@ -1214,6 +1304,24 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
           p.broken = true;
         }
       }
+    }
+
+    for (const entry of dynamicObstacles) {
+      const { obs, prop, halfX, halfY, halfZ } = entry;
+      const pos = prop.mesh.position;
+      if (pos.y > 1.4) {
+        obs._inactive = true;
+        continue;
+      }
+      obs._inactive = false;
+      prop.mesh.updateMatrix();
+      const e = prop.mesh.matrix.elements;
+      const rx = Math.abs(e[0]) * halfX + Math.abs(e[4]) * halfY + Math.abs(e[8]) * halfZ;
+      const rz = Math.abs(e[2]) * halfX + Math.abs(e[6]) * halfY + Math.abs(e[10]) * halfZ;
+      obs.minX = pos.x - rx;
+      obs.maxX = pos.x + rx;
+      obs.minZ = pos.z - rz;
+      obs.maxZ = pos.z + rz;
     }
 
     for (const ds of dynamicShadows) {
@@ -1287,6 +1395,8 @@ export function buildWardWorld(scene, RAPIER, world, quality = 'high') {
     sprinklers,
     lights,
     cameraOccluders,
+    solidObstacles,
+    resolveCircleCollision,
     floorY: 0,
     navBounds: WARD_BOUNDS,
     updateWorld

@@ -8,6 +8,9 @@ import * as THREE from 'three';
 import { SPRINKLER_IGNITION_THRESHOLD, SPRINKLER_DURATION_SEC } from './config.js';
 
 const _proj = new THREE.Vector3();
+const _laserUp = new THREE.Vector3(0, 1, 0);
+const _laserDir = new THREE.Vector3();
+const _laserStart = new THREE.Vector3();
 
 export class FXManager {
   constructor(scene, popupLayer, sprinklerVignetteEl) {
@@ -20,6 +23,7 @@ export class FXManager {
     this.puddles = [];
     this.beams = [];
     this.flames = [];
+    this.lastLaserBeam = { start: null, end: null, active: false };
 
     this.ignitionCount = 0;
     this.sprinklerTimer = 0;
@@ -325,15 +329,34 @@ export class FXManager {
     });
   }
 
-  spawnLaserBeam(start, end) {
-    const dist = start.distanceTo(end);
-    const geo = new THREE.CylinderGeometry(0.018, 0.018, dist, 6);
+  _alignBeamMesh(mesh, start, end) {
+    _laserDir.subVectors(end, start);
+    const dist = _laserDir.length();
+    if (dist > 1e-4) {
+      _laserDir.divideScalar(dist);
+      mesh.position.copy(start).lerp(end, 0.5);
+      mesh.scale.set(1, dist, 1);
+      mesh.quaternion.setFromUnitVectors(_laserUp, _laserDir);
+    } else {
+      mesh.position.copy(start);
+      mesh.scale.set(1, 0.001, 1);
+    }
+  }
+
+  spawnLaserBeam(start, end, tipAnchor = null) {
+    const geo = new THREE.CylinderGeometry(0.018, 0.018, 1, 6);
     const mat = new THREE.MeshBasicMaterial({ color: 0xff2222, transparent: true, opacity: 0.96 });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.copy(start).lerp(end, 0.5);
-    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3().subVectors(end, start).normalize());
+    this._alignBeamMesh(mesh, start, end);
     this.scene.add(mesh);
-    this.beams.push({ mesh, life: 0.18 });
+    const endCopy = end.clone();
+    this.beams.push({ mesh, life: 0.18, maxLife: 0.18, isBeam: true, tipAnchor, end: endCopy });
+
+    this.lastLaserBeam = {
+      start: start.clone(),
+      end: end.clone(),
+      active: true
+    };
 
     // Glowing red laser dot + visible rising heat smoke at contact point
     const dot = new THREE.Mesh(
@@ -342,7 +365,7 @@ export class FXManager {
     );
     dot.position.copy(end);
     this.scene.add(dot);
-    this.beams.push({ mesh: dot, life: 0.24 });
+    this.beams.push({ mesh: dot, life: 0.24, maxLife: 0.24, isBeam: false });
     this.spawnSmokePuff(end, 6);
   }
 
@@ -452,6 +475,7 @@ export class FXManager {
     }
 
     // Beams
+    let anyBeamActive = false;
     for (let i = this.beams.length - 1; i >= 0; i--) {
       const b = this.beams[i];
       b.life -= dt;
@@ -459,8 +483,22 @@ export class FXManager {
         this.scene.remove(b.mesh);
         this.beams.splice(i, 1);
       } else {
-        b.mesh.material.opacity = b.life / 0.18;
+        if (b.isBeam) {
+          anyBeamActive = true;
+          if (b.tipAnchor && b.end) {
+            b.tipAnchor.updateMatrixWorld(true);
+            b.tipAnchor.getWorldPosition(_laserStart);
+            this._alignBeamMesh(b.mesh, _laserStart, b.end);
+            if (this.lastLaserBeam?.start) {
+              this.lastLaserBeam.start.copy(_laserStart);
+            }
+          }
+        }
+        b.mesh.material.opacity = b.life / (b.maxLife || 0.18);
       }
+    }
+    if (this.lastLaserBeam) {
+      this.lastLaserBeam.active = anyBeamActive;
     }
 
     // Head shame flames

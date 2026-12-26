@@ -85,6 +85,70 @@ function applyCharDelta(bones, rest, key, rx, ry, rz) {
   }
 }
 
+function smoothstep01(t) {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * Evaluate a 3-phase skeletal pose (rest -> windUp -> strike -> followThrough -> rest)
+ * with smoothstep easing between key poses.
+ */
+function evalThreePhasePose(prog, windUp, strike, follow) {
+  const pose = {};
+  const keys = new Set([
+    ...Object.keys(windUp || {}),
+    ...Object.keys(strike || {}),
+    ...Object.keys(follow || {})
+  ]);
+
+  let from, to, u;
+  if (prog < 0.28) {
+    from = null;
+    to = windUp;
+    u = smoothstep01(prog / 0.28);
+  } else if (prog < 0.62) {
+    from = windUp;
+    to = strike;
+    u = smoothstep01((prog - 0.28) / 0.34);
+  } else if (prog < 0.84) {
+    from = strike;
+    to = follow;
+    u = smoothstep01((prog - 0.62) / 0.22);
+  } else {
+    from = follow;
+    to = null;
+    u = smoothstep01((prog - 0.84) / 0.16);
+  }
+
+  for (const k of keys) {
+    const a = from?.[k] || [0, 0, 0];
+    const b = to?.[k] || [0, 0, 0];
+    pose[k] = [
+      a[0] + (b[0] - a[0]) * u,
+      a[1] + (b[1] - a[1]) * u,
+      a[2] + (b[2] - a[2]) * u
+    ];
+  }
+  return pose;
+}
+
+function applyPoseMap(bones, rest, pose) {
+  for (const [key, [rx, ry, rz]] of Object.entries(pose)) {
+    applyCharDelta(bones, rest, key, rx, ry, rz);
+  }
+}
+
+const ATTACK_DURATIONS = {
+  attack_kick: 0.54,
+  attack_sweep: 0.58,
+  attack_poke: 0.54,
+  attack_alcohol: 0.52,
+  attack_nhis: 0.54,
+  attack_laser: 0.52,
+  attack_shout: 0.56
+};
+
 function createHeldToolMeshes() {
   const tools = {};
 
@@ -115,8 +179,8 @@ function createHeldToolMeshes() {
 
   chair.add(seat, backrest, lBack, rBack, lFront, rFront);
   chair.scale.setScalar(0.72);
-  chair.rotation.set(0.18, 0.15, -0.22);
-  chair.position.set(-0.14, -0.06, 0.10);
+  chair.rotation.set(0.12, 0.08, -0.10);
+  chair.position.set(0.06, -0.02, 0.08);
   tools.chair = chair;
 
   // 3: Pump / spray alcohol bottle
@@ -175,7 +239,11 @@ function createHeldToolMeshes() {
     new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 1.4, roughness: 0.2 })
   );
   laserTip.position.z = 0.13;
-  laserGroup.add(laserBody, laserTip);
+  const tipAnchor = new THREE.Object3D();
+  tipAnchor.name = 'tipAnchor';
+  tipAnchor.position.set(0, 0, 0.15);
+  laserGroup.add(laserBody, laserTip, tipAnchor);
+  laserGroup.userData.tipAnchor = tipAnchor;
   laserGroup.position.set(0.0, 0.02, 0.12);
   tools.laser = laserGroup;
 
@@ -267,8 +335,14 @@ export class PeopleManager {
     this.flyingBlankets = [];
     this.player = null;
     this.heldToolMeshes = null;
+    this.laserTipAnchor = null;
+    this.worldData = null;
     this.contactShadowTex = createContactShadowTex();
     this.targetLockRing = this._createTargetLockRing();
+  }
+
+  setWorldData(worldData) {
+    this.worldData = worldData;
   }
 
   _createTargetLockRing() {
@@ -350,6 +424,7 @@ export class PeopleManager {
     this.scene.add(avatar.group);
 
     this.heldToolMeshes = createHeldToolMeshes();
+    this.laserTipAnchor = this.heldToolMeshes.laser?.userData?.tipAnchor || null;
     this.heldToolContainer = new THREE.Group();
     this.scene.add(this.heldToolContainer);
 
@@ -370,7 +445,7 @@ export class PeopleManager {
       animState: 'idle',
       animTime: 0,
       attackTimer: 0,
-      attackDuration: 0.42,
+      attackDuration: 0.54,
       activeToolId: 'kick',
       speed: 5.4,
       rampage: false
@@ -397,14 +472,16 @@ export class PeopleManager {
       chair: 'attack_sweep',
       harrison: 'attack_sweep',
       syringe: 'attack_poke',
-      alcohol: 'attack_spray',
-      nhis: 'attack_spray',
-      laser: 'attack_spray',
+      alcohol: 'attack_alcohol',
+      nhis: 'attack_nhis',
+      laser: 'attack_laser',
       shout: 'attack_shout'
     };
-    this.player.animState = map[toolId] || 'attack_sweep';
-    this.player.attackDuration = 0.42;
-    this.player.attackTimer = 0.42;
+    const animState = map[toolId] || 'attack_sweep';
+    const dur = ATTACK_DURATIONS[animState] || 0.54;
+    this.player.animState = animState;
+    this.player.attackDuration = dur;
+    this.player.attackTimer = dur;
     this.player.animTime = 0;
   }
 
@@ -830,7 +907,7 @@ export class PeopleManager {
       p.animState = p.forceWalk || p.vel.lengthSq() > 0.2 ? 'walk' : 'idle';
     }
 
-    this._animateCharacter(p.bones, p.rest, p.animState, p.animTime, p.attackTimer);
+    this._animateCharacter(p.bones, p.rest, p.animState, p.animTime, p.attackTimer, false, null, p.attackDuration, p.activeToolId);
     this._updateCoatSway(p);
     this._syncHeldTool(p);
     this._updateContactShadow(p.shadow, p.pos);
@@ -852,6 +929,14 @@ export class PeopleManager {
     }
   }
 
+  syncPlayerHeldTool() {
+    const p = this.player;
+    if (!p || !this.heldToolContainer) return;
+    this._animateCharacter(p.bones, p.rest, p.animState, p.animTime, p.attackTimer, false, null, p.attackDuration, p.activeToolId);
+    this._syncHeldTool(p);
+    this.heldToolContainer.updateMatrixWorld(true);
+  }
+
   _syncHeldTool(p) {
     if (!this.heldToolContainer) return;
     const handBone = p.bones.rHand || p.bones.rForearm;
@@ -866,26 +951,70 @@ export class PeopleManager {
     let yaw = p.facing;
     let pitch = 0;
     let roll = 0;
-    const dur = p.attackDuration || 0.42;
+    const dur = p.attackDuration || ATTACK_DURATIONS[p.animState] || 0.54;
     const prog = p.attackTimer > 0 ? Math.min(1, Math.max(0, (dur - p.attackTimer) / dur)) : 0;
 
     if (p.animState === 'attack_sweep' && p.attackTimer > 0) {
-      // Wide overhead-to-side folding chair swing arc (+115 deg to -85 deg)
-      yaw = p.facing + THREE.MathUtils.lerp(2.0, -1.48, prog);
-      pitch = THREE.MathUtils.lerp(-0.55, 0.22, prog);
-      roll = -0.38;
-      this.heldToolContainer.position.y += Math.sin(prog * Math.PI) * 0.22;
+      if (prog < 0.28) {
+        const u = smoothstep01(prog / 0.28);
+        yaw = p.facing + THREE.MathUtils.lerp(0, -1.05, u);
+        pitch = THREE.MathUtils.lerp(0, -0.95, u);
+        roll = THREE.MathUtils.lerp(0, 0.35, u);
+      } else if (prog < 0.62) {
+        const u = smoothstep01((prog - 0.28) / 0.34);
+        yaw = p.facing + THREE.MathUtils.lerp(-1.05, 1.55, u);
+        pitch = THREE.MathUtils.lerp(-0.95, 0.32, u);
+        roll = THREE.MathUtils.lerp(0.35, -0.55, u);
+      } else if (prog < 0.84) {
+        const u = smoothstep01((prog - 0.62) / 0.22);
+        yaw = p.facing + THREE.MathUtils.lerp(1.55, 0.75, u);
+        pitch = THREE.MathUtils.lerp(0.32, 0.12, u);
+        roll = THREE.MathUtils.lerp(-0.55, -0.25, u);
+      } else {
+        const u = smoothstep01((prog - 0.84) / 0.16);
+        yaw = p.facing + THREE.MathUtils.lerp(0.75, 0, u);
+        pitch = THREE.MathUtils.lerp(0.12, 0, u);
+        roll = THREE.MathUtils.lerp(-0.25, 0, u);
+      }
     } else if (p.animState === 'attack_poke' && p.attackTimer > 0) {
-      // Dramatic forward lunge & giant syringe thrust (+0.65m forward)
-      const thrust = Math.sin(prog * Math.PI) * 0.65;
+      let thrust = 0;
+      if (prog < 0.28) {
+        thrust = -0.18 * smoothstep01(prog / 0.28);
+      } else if (prog < 0.62) {
+        thrust = THREE.MathUtils.lerp(-0.18, 0.68, smoothstep01((prog - 0.28) / 0.34));
+      } else {
+        thrust = 0.68 * (1 - smoothstep01((prog - 0.62) / 0.38));
+      }
       this.heldToolContainer.position.x += Math.sin(p.facing) * thrust;
       this.heldToolContainer.position.z += Math.cos(p.facing) * thrust;
-      pitch = -0.14 * Math.sin(prog * Math.PI);
-    } else if (p.animState === 'attack_spray' && p.attackTimer > 0) {
-      pitch = -0.45 * Math.sin(prog * Math.PI);
+      pitch = -0.12 * Math.max(0, thrust);
+    } else if (p.animState === 'attack_alcohol' && p.attackTimer > 0) {
+      const s = prog < 0.28 ? 0 : prog < 0.62 ? smoothstep01((prog - 0.28) / 0.34) : 1 - smoothstep01((prog - 0.62) / 0.38);
+      pitch = -0.35 * s;
+    } else if (p.animState === 'attack_nhis' && p.attackTimer > 0) {
+      if (prog < 0.28) {
+        const u = smoothstep01(prog / 0.28);
+        yaw = p.facing - 0.75 * u;
+        roll = 0.35 * u;
+      } else if (prog < 0.62) {
+        const u = smoothstep01((prog - 0.28) / 0.34);
+        yaw = p.facing + THREE.MathUtils.lerp(-0.75, 0.55, u);
+        pitch = -0.32 * Math.sin(u * Math.PI);
+        roll = THREE.MathUtils.lerp(0.35, -0.25, u);
+      } else {
+        const u = smoothstep01((prog - 0.62) / 0.38);
+        yaw = p.facing + 0.55 * (1 - u);
+        roll = -0.25 * (1 - u);
+      }
+    } else if (p.animState === 'attack_laser' && p.attackTimer > 0) {
+      // Keep laser pen aligned straight forward toward target
+      yaw = p.facing;
+      pitch = 0;
+      roll = 0;
     } else if (p.animState === 'attack_shout' && p.attackTimer > 0) {
-      pitch = -0.26 * Math.sin(prog * Math.PI);
-      this.heldToolContainer.position.y += 0.34 * Math.sin(prog * Math.PI);
+      const s = prog < 0.28 ? smoothstep01(prog / 0.28) * 0.6 : prog < 0.62 ? 0.6 + 0.4 * smoothstep01((prog - 0.28) / 0.34) : 1 - smoothstep01((prog - 0.62) / 0.38);
+      pitch = -0.22 * s;
+      this.heldToolContainer.position.y += 0.30 * s;
     }
 
     this.heldToolContainer.rotation.set(pitch, yaw, roll, 'YXZ');
@@ -1079,6 +1208,11 @@ export class PeopleManager {
         }
       }
 
+      // Grounded NPC solid obstacle collision (airborne knockback/catapult passes over furniture)
+      if (this.worldData?.resolveCircleCollision && npc.pos.y < 0.35) {
+        this.worldData.resolveCircleCollision(npc.pos, 0.38);
+      }
+
       // Clamp to ward bounds
       npc.pos.x = THREE.MathUtils.clamp(npc.pos.x, WARD_BOUNDS.minX + 0.6, WARD_BOUNDS.maxX - 0.6);
       npc.pos.z = THREE.MathUtils.clamp(npc.pos.z, WARD_BOUNDS.minZ + 0.6, WARD_BOUNDS.maxZ - 0.6);
@@ -1104,7 +1238,7 @@ export class PeopleManager {
     }
   }
 
-  _animateCharacter(bones, rest, state, t, timer = 0, isSpeaking = false, npc = null) {
+  _animateCharacter(bones, rest, state, t, timer = 0, isSpeaking = false, npc = null, attackDur = 0.54, activeToolId = null) {
     // Reset all cached bones to relaxed rest first
     for (const key of Object.keys(rest)) {
       if (bones[key]) bones[key].quaternion.copy(rest[key].quat);
@@ -1132,6 +1266,11 @@ export class PeopleManager {
         applyCharDelta(bones, rest, 'rUpperArm', -0.42 - gesture, 0, -0.08);
         applyCharDelta(bones, rest, 'lForearm', -0.55 + gesture * 0.3, 0, 0);
         applyCharDelta(bones, rest, 'rForearm', -0.75 - gesture * 0.4, 0, 0);
+      } else if (activeToolId === 'chair') {
+        applyCharDelta(bones, rest, 'lUpperArm', -0.52, -0.18, -0.08);
+        applyCharDelta(bones, rest, 'rUpperArm', -0.58, 0.18, 0.08);
+        applyCharDelta(bones, rest, 'lForearm', -0.72, 0, 0);
+        applyCharDelta(bones, rest, 'rForearm', -0.78, 0, 0);
       } else {
         applyCharDelta(bones, rest, 'lUpperArm', 0.04, 0, 0.05);
         applyCharDelta(bones, rest, 'rUpperArm', 0.04, 0, -0.05);
@@ -1158,6 +1297,12 @@ export class PeopleManager {
         applyCharDelta(bones, rest, 'rUpperArm', -2.55 - flail, 0, 0);
         applyCharDelta(bones, rest, 'lForearm', -0.45, 0, 0);
         applyCharDelta(bones, rest, 'rForearm', -0.45, 0, 0);
+      } else if (activeToolId === 'chair') {
+        const carryBob = Math.sin(t * freq * 2) * 0.04;
+        applyCharDelta(bones, rest, 'lUpperArm', -0.52 + carryBob, -0.18, -0.08);
+        applyCharDelta(bones, rest, 'rUpperArm', -0.58 + carryBob, 0.18, 0.08);
+        applyCharDelta(bones, rest, 'lForearm', -0.72, 0, 0);
+        applyCharDelta(bones, rest, 'rForearm', -0.78, 0, 0);
       } else {
         applyCharDelta(bones, rest, 'lUpperArm', swing * 0.72, 0, 0);
         applyCharDelta(bones, rest, 'rUpperArm', -swing * 0.72, 0, 0);
@@ -1213,56 +1358,229 @@ export class PeopleManager {
       return;
     }
 
-    if (state === 'attack_kick') {
-      const p = Math.sin(Math.min(1, (0.42 - timer) / 0.42) * Math.PI);
-      applyCharDelta(bones, rest, 'rThigh', -p * 1.85, 0, 0);
-      applyCharDelta(bones, rest, 'rCalf', -p * 0.12, 0, 0);
-      applyCharDelta(bones, rest, 'lThigh', p * 0.25, 0, 0);
-      applyCharDelta(bones, rest, 'spine', -p * 0.45, p * 0.38, 0);
-      applyCharDelta(bones, rest, 'spine1', -p * 0.18, 0, 0);
-      applyCharDelta(bones, rest, 'lUpperArm', -p * 0.95, 0, 0);
-      applyCharDelta(bones, rest, 'rUpperArm', p * 0.75, 0, 0);
-      return;
-    }
+    if (state.startsWith('attack_')) {
+      const dur = attackDur || ATTACK_DURATIONS[state] || 0.54;
+      const prog = Math.min(1, Math.max(0, (dur - timer) / dur));
 
-    if (state === 'attack_sweep') {
-      // Wide overhead-to-side folding chair smash arc (+115° to -85°)
-      const p = Math.min(1, Math.max(0, (0.42 - timer) / 0.42));
-      const yaw = THREE.MathUtils.lerp(2.0, -1.48, p);
-      applyCharDelta(bones, rest, 'spine', 0.24, yaw * 0.68, 0);
-      applyCharDelta(bones, rest, 'rUpperArm', -1.52, yaw * 0.78, 0.30);
-      applyCharDelta(bones, rest, 'rForearm', -0.45, 0, 0);
-      applyCharDelta(bones, rest, 'lUpperArm', -1.25, yaw * 0.68, -0.24);
-      applyCharDelta(bones, rest, 'lForearm', -0.45, 0, 0);
-      return;
-    }
+      if (state === 'attack_kick') {
+        const pose = evalThreePhasePose(
+          prog,
+          {
+            pelvis: [0.06, -0.22, 0],
+            spine: [0.12, -0.25, 0],
+            rThigh: [-1.35, 0, 0],
+            rCalf: [1.55, 0, 0],
+            lThigh: [0.18, 0, 0],
+            lCalf: [0.22, 0, 0],
+            lUpperArm: [-0.75, 0, -0.25],
+            rUpperArm: [-0.65, 0, 0.25],
+            lForearm: [-1.05, 0, 0],
+            rForearm: [-1.05, 0, 0]
+          },
+          {
+            pelvis: [-0.14, 0.32, -0.06],
+            spine: [-0.38, 0.36, 0],
+            spine1: [-0.18, 0, 0],
+            rThigh: [-1.85, 0, 0],
+            rCalf: [0.05, 0, 0],
+            lThigh: [0.32, 0, 0],
+            lCalf: [0.12, 0, 0],
+            lUpperArm: [-0.85, 0, -0.78],
+            rUpperArm: [0.55, 0, 0.72],
+            lForearm: [-0.28, 0, 0],
+            rForearm: [-0.28, 0, 0]
+          },
+          {
+            pelvis: [-0.04, 0.14, 0],
+            spine: [-0.12, 0.14, 0],
+            rThigh: [-0.65, 0, 0],
+            rCalf: [0.55, 0, 0],
+            lThigh: [0.12, 0, 0],
+            lUpperArm: [-0.35, 0, -0.35],
+            rUpperArm: [0.2, 0, 0.35]
+          }
+        );
+        applyPoseMap(bones, rest, pose);
+        return;
+      }
 
-    if (state === 'attack_poke') {
-      const p = Math.sin(Math.min(1, (0.42 - timer) / 0.42) * Math.PI);
-      applyCharDelta(bones, rest, 'rUpperArm', -1.68 * p, 0, 0);
-      applyCharDelta(bones, rest, 'rForearm', -0.15 * p, 0, 0);
-      applyCharDelta(bones, rest, 'lUpperArm', 0.52 * p, 0, 0);
-      applyCharDelta(bones, rest, 'spine', 0.42 * p, -0.32 * p, 0);
-      applyCharDelta(bones, rest, 'lThigh', -0.48 * p, 0, 0);
-      applyCharDelta(bones, rest, 'rThigh', 0.42 * p, 0, 0);
-      return;
-    }
+      if (state === 'attack_sweep') {
+        const pose = evalThreePhasePose(
+          prog,
+          {
+            pelvis: [0.04, -0.35, 0],
+            spine: [-0.22, -0.65, 0],
+            spine1: [-0.14, -0.28, 0],
+            rUpperArm: [-2.85, -0.45, 0.32],
+            rForearm: [-0.45, 0, 0],
+            lUpperArm: [-2.70, -0.35, -0.28],
+            lForearm: [-0.45, 0, 0],
+            lThigh: [-0.18, 0, 0],
+            rThigh: [0.22, 0, 0]
+          },
+          {
+            pelvis: [0.14, 0.52, 0],
+            spine: [0.32, 0.95, 0],
+            spine1: [0.18, 0.35, 0],
+            rUpperArm: [-1.55, 1.15, 0.22],
+            rForearm: [-0.25, 0, 0],
+            lUpperArm: [-1.40, 0.95, -0.18],
+            lForearm: [-0.25, 0, 0],
+            lThigh: [-0.35, 0, 0],
+            rThigh: [0.35, 0, 0]
+          },
+          {
+            pelvis: [0.08, 0.32, 0],
+            spine: [0.18, 0.50, 0],
+            rUpperArm: [-0.95, 0.68, 0.16],
+            rForearm: [-0.35, 0, 0],
+            lUpperArm: [-0.85, 0.52, -0.14],
+            lForearm: [-0.35, 0, 0]
+          }
+        );
+        applyPoseMap(bones, rest, pose);
+        return;
+      }
 
-    if (state === 'attack_spray') {
-      const p = Math.sin(Math.min(1, (0.42 - timer) / 0.42) * Math.PI);
-      applyCharDelta(bones, rest, 'rUpperArm', -1.52 * p, 0, 0);
-      applyCharDelta(bones, rest, 'rForearm', -0.35 * p, 0, 0);
-      applyCharDelta(bones, rest, 'spine', 0.18 * p, -0.18 * p, 0);
-      return;
-    }
+      if (state === 'attack_poke') {
+        const pose = evalThreePhasePose(
+          prog,
+          {
+            pelvis: [0.04, -0.32, 0],
+            spine: [0.08, -0.42, 0],
+            rUpperArm: [0.45, -0.25, 0.25],
+            rForearm: [-1.15, 0, 0],
+            lUpperArm: [-0.55, 0.25, -0.15],
+            rThigh: [0.35, 0, 0],
+            lThigh: [-0.22, 0, 0]
+          },
+          {
+            pelvis: [0.14, 0.34, 0],
+            spine: [0.38, 0.32, 0],
+            rUpperArm: [-1.62, 0, 0],
+            rForearm: [-0.10, 0, 0],
+            lUpperArm: [0.58, 0, -0.22],
+            lThigh: [-0.52, 0, 0],
+            rThigh: [0.46, 0, 0],
+            lCalf: [0.28, 0, 0]
+          },
+          {
+            pelvis: [0.06, 0.14, 0],
+            spine: [0.18, 0.14, 0],
+            rUpperArm: [-0.95, 0, 0],
+            rForearm: [-0.35, 0, 0],
+            lThigh: [-0.22, 0, 0],
+            rThigh: [0.20, 0, 0]
+          }
+        );
+        applyPoseMap(bones, rest, pose);
+        return;
+      }
 
-    if (state === 'attack_shout') {
-      const p = Math.sin(Math.min(1, (0.42 - timer) / 0.42) * Math.PI);
-      applyCharDelta(bones, rest, 'spine', -0.28 * p, 0, 0);
-      applyCharDelta(bones, rest, 'head', -0.34 * p, 0, 0);
-      applyCharDelta(bones, rest, 'rUpperArm', -1.75 * p, 0, 0);
-      applyCharDelta(bones, rest, 'rForearm', -1.15 * p, 0, 0);
-      applyCharDelta(bones, rest, 'lUpperArm', -1.25 * p, 0, 0);
+      if (state === 'attack_alcohol') {
+        const pose = evalThreePhasePose(
+          prog,
+          {
+            spine: [-0.05, -0.15, 0],
+            rUpperArm: [-0.95, 0, 0.12],
+            rForearm: [-0.95, 0, 0],
+            lUpperArm: [-0.35, 0, -0.10]
+          },
+          {
+            pelvis: [0.08, 0.12, 0],
+            spine: [0.22, 0.16, 0],
+            rUpperArm: [-1.52, 0.08, 0.05],
+            rForearm: [-0.25, 0, 0],
+            lUpperArm: [0.25, 0, -0.15],
+            lThigh: [-0.24, 0, 0],
+            rThigh: [0.22, 0, 0]
+          },
+          {
+            spine: [0.10, 0.06, 0],
+            rUpperArm: [-0.95, 0, 0],
+            rForearm: [-0.35, 0, 0]
+          }
+        );
+        applyPoseMap(bones, rest, pose);
+        return;
+      }
+
+      if (state === 'attack_nhis') {
+        const pose = evalThreePhasePose(
+          prog,
+          {
+            pelvis: [0, -0.28, 0],
+            spine: [0.06, -0.45, 0],
+            rUpperArm: [-0.95, -0.85, 0.65],
+            rForearm: [-0.95, 0, 0],
+            lUpperArm: [-0.35, 0.25, -0.20],
+            rThigh: [0.20, 0, 0],
+            lThigh: [-0.18, 0, 0]
+          },
+          {
+            pelvis: [0.08, 0.28, 0],
+            spine: [0.18, 0.42, 0],
+            rUpperArm: [-1.45, 0.35, 0.15],
+            rForearm: [-0.12, 0, 0],
+            lUpperArm: [0.35, 0, -0.25],
+            lThigh: [-0.32, 0, 0],
+            rThigh: [0.28, 0, 0]
+          },
+          {
+            spine: [0.10, 0.22, 0],
+            rUpperArm: [-0.85, 0.45, 0],
+            rForearm: [-0.25, 0, 0]
+          }
+        );
+        applyPoseMap(bones, rest, pose);
+        return;
+      }
+
+      if (state === 'attack_laser') {
+        // Stable professional aiming pose from t=0 so laser beam tip points straight forward
+        const hold = prog < 0.62 ? 1.0 : 1.0 - smoothstep01((prog - 0.62) / 0.38);
+        applyCharDelta(bones, rest, 'spine', 0.04 * hold, 0, 0);
+        applyCharDelta(bones, rest, 'head', 0.02 * hold, 0, 0);
+        applyCharDelta(bones, rest, 'rUpperArm', -1.52 * hold, 0, 0);
+        applyCharDelta(bones, rest, 'rForearm', -0.08 * hold, 0, 0);
+        applyCharDelta(bones, rest, 'lUpperArm', 0.08 * hold, 0, -0.10 * hold);
+        applyCharDelta(bones, rest, 'lForearm', -0.35 * hold, 0, 0);
+        applyCharDelta(bones, rest, 'lThigh', -0.12 * hold, 0, 0);
+        applyCharDelta(bones, rest, 'rThigh', 0.12 * hold, 0, 0);
+        return;
+      }
+
+      if (state === 'attack_shout') {
+        const pose = evalThreePhasePose(
+          prog,
+          {
+            spine: [-0.10, 0, 0],
+            head: [-0.12, 0, 0],
+            rUpperArm: [-1.45, 0, 0.10],
+            rForearm: [-1.25, 0, 0],
+            lUpperArm: [-0.95, 0, -0.15]
+          },
+          {
+            pelvis: [0.08, 0, 0],
+            spine: [0.22, 0, 0],
+            head: [-0.26, 0, 0],
+            rUpperArm: [-1.72, 0, 0],
+            rForearm: [-1.18, 0, 0],
+            lUpperArm: [-1.25, 0, -0.18],
+            lThigh: [-0.18, 0, 0],
+            rThigh: [0.18, 0, 0]
+          },
+          {
+            spine: [-0.18, 0, 0],
+            head: [-0.22, 0, 0],
+            rUpperArm: [-1.35, 0, 0],
+            rForearm: [-0.95, 0, 0],
+            lUpperArm: [-0.75, 0, 0]
+          }
+        );
+        applyPoseMap(bones, rest, pose);
+        return;
+      }
     }
   }
 
@@ -1276,8 +1594,8 @@ export class PeopleManager {
     const maxVisible = isMobile ? 1 : 2;
     const now = performance.now();
 
-    const minTop = 82;
-    const maxBottom = viewportH - 180;
+    const minTop = 62;
+    const maxBottom = isMobile ? viewportH - 155 : viewportH - 145;
     const minLeft = 18;
     const maxRight = viewportW - 18;
 
@@ -1341,8 +1659,10 @@ export class PeopleManager {
       }
 
       el.classList.remove('hidden');
-      const bw = Math.min(el.offsetWidth || 160, Math.min(260, viewportW * 0.68));
-      const bh = el.offsetHeight || 34;
+      const rect = el.getBoundingClientRect();
+      const maxBubbleW = isMobile ? Math.min(290, viewportW * 0.78) : 340;
+      const bw = Math.min(rect.width || el.offsetWidth || 180, maxBubbleW);
+      const bh = rect.height || el.offsetHeight || 38;
       const halfW = bw * 0.5;
 
       if (minLeft + halfW > maxRight - halfW || minTop + bh > maxBottom) {
@@ -1375,36 +1695,24 @@ export class PeopleManager {
         }
       }
 
-      // Top-left HUD exclusion zone
-      if (!isMobile) {
-        if (x - halfW < 305 && y - bh < 310) {
-          const pushedX = 310 + halfW;
-          if (pushedX <= maxRight - halfW) {
-            x = pushedX;
-          } else {
-            el.classList.add('hidden');
-            continue;
-          }
-        }
-      } else {
-        if (x - halfW < 220 && y - bh < 230) {
-          const pushedDownY = 232 + bh;
-          const pushedRightX = 224 + halfW;
-          if (pushedDownY <= maxBottom) {
-            y = pushedDownY;
-          } else if (pushedRightX <= maxRight - halfW) {
-            x = pushedRightX;
-          } else {
-            el.classList.add('hidden');
-            continue;
-          }
+      // Top-left HUD exclusion zone (slim top bar + collapsed mission capsule)
+      if (x - halfW < 130 && y - bh < 96) {
+        const pushedDownY = 98 + bh;
+        const pushedRightX = 134 + halfW;
+        if (pushedDownY <= maxBottom) {
+          y = pushedDownY;
+        } else if (pushedRightX <= maxRight - halfW) {
+          x = pushedRightX;
+        } else {
+          el.classList.add('hidden');
+          continue;
         }
       }
 
-      // Top-right HUD exclusion zone (timer / mute / pause bar)
-      if (x + halfW > viewportW - 235 && y - bh < 110) {
-        const pushedDownY = 114 + bh;
-        const pushedLeftX = viewportW - 239 - halfW;
+      // Top-right HUD exclusion zone (timer / mute / pause in slim top bar)
+      if (x + halfW > viewportW - 220 && y - bh < 62) {
+        const pushedDownY = 64 + bh;
+        const pushedLeftX = viewportW - 224 - halfW;
         if (pushedDownY <= maxBottom) {
           y = pushedDownY;
         } else if (pushedLeftX >= minLeft + halfW) {
@@ -1416,8 +1724,8 @@ export class PeopleManager {
       }
 
       // Bottom-right action buttons exclusion zone
-      if (x + halfW > viewportW - 190 && y > viewportH - 230) {
-        y = viewportH - 235;
+      if (x + halfW > viewportW - 180 && y > viewportH - 220) {
+        y = viewportH - 225;
         if (y - bh < minTop) {
           el.classList.add('hidden');
           continue;
@@ -1441,17 +1749,26 @@ export class PeopleManager {
       // Final horizontal clamp after all push/de-overlap adjustments
       x = THREE.MathUtils.clamp(x, minLeft + halfW, maxRight - halfW);
 
+      // Keep out of top-right timer/mute/pause controls after any de-overlap pushes
+      if (x + halfW > viewportW - 220 && y - bh < 62) {
+        const pushedDownY = 64 + bh;
+        if (pushedDownY <= maxBottom) {
+          y = pushedDownY;
+        } else {
+          el.classList.add('hidden');
+          continue;
+        }
+      }
+
       // Final safe-zone & non-overlap verification
       const inBounds =
         x - halfW >= minLeft &&
         x + halfW <= maxRight &&
         y - bh >= minTop &&
         y <= maxBottom;
-      const inTopLeftHud = isMobile
-        ? (x - halfW < 220 && y - bh < 230)
-        : (x - halfW < 305 && y - bh < 310);
-      const inTopRightHud = x + halfW > viewportW - 235 && y - bh < 110;
-      const inBottomRightBtns = x + halfW > viewportW - 190 && y > viewportH - 230;
+      const inTopLeftHud = x - halfW < 130 && y - bh < 96;
+      const inTopRightHud = x + halfW > viewportW - 220 && y - bh < 62;
+      const inBottomRightBtns = x + halfW > viewportW - 180 && y > viewportH - 220;
       const overlapsPlaced = placed.some(
         (p) => Math.abs(x - p.x) < (halfW + p.halfW + 10) && y > p.y - p.bh - 6 && y - bh < p.y + 6
       );
@@ -1463,6 +1780,28 @@ export class PeopleManager {
 
       el.style.left = `${Math.round(x)}px`;
       el.style.top = `${Math.round(y)}px`;
+
+      // Verify actual rendered rect against safe horizontal margins and top-right controls
+      const finalRect = el.getBoundingClientRect();
+      if (finalRect.left < 16) {
+        x += 18 - finalRect.left;
+        el.style.left = `${Math.round(x)}px`;
+      } else if (finalRect.right > viewportW - 16) {
+        x -= finalRect.right - (viewportW - 18);
+        el.style.left = `${Math.round(x)}px`;
+      }
+      const checkRect = el.getBoundingClientRect();
+      if (checkRect.right > viewportW - 220 && checkRect.top < 62) {
+        const pushedY = 64 + checkRect.height;
+        if (pushedY <= maxBottom) {
+          y = pushedY;
+          el.style.top = `${Math.round(y)}px`;
+        } else {
+          el.classList.add('hidden');
+          continue;
+        }
+      }
+
       placed.push({ x, y, halfW, bh });
     }
   }
