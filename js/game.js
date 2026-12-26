@@ -433,6 +433,7 @@ function resetWorldEntities() {
   people.spawnAll();
   people.spawnBedPatients(worldData.beds);
   fx = new FXManager(scene, popupLayer, sprinklerVignette);
+  people.setFXManager(fx);
   tools = new ToolSystem({
     scene,
     RAPIER,
@@ -1249,6 +1250,11 @@ async function init() {
           state.activeCloseupInteractable = null;
         }
         addScore(bonus, type === 'drawer' ? '大鬧護理站抽屜' : '翻亂病人床旁櫃', people?.player?.pos);
+        if (!state.isRampage) {
+          state.stress = Math.max(0, state.stress - 18);
+          updateStressUI();
+          if (state.stress <= 0) triggerRampage();
+        }
         handleMissionEvent({ type: 'context', contextType: type });
       }
     });
@@ -1326,6 +1332,63 @@ window.__WARD_DEBUG__ = {
   swipeCloseupAll: () => {
     closeup?.swipeAll();
   },
+  getCloseupDebug: () => closeup?.getDebugState() || null,
+  hitNearestNpc: (toolId = 'kick') => {
+    if (!people?.player || !people?.npcs?.length) return null;
+    const pPos = people.player.pos;
+    let bestNpc = null;
+    let bestDistSq = Infinity;
+    for (const npc of people.npcs) {
+      if (npc.isBedridden) continue;
+      const dx = npc.pos.x - pPos.x;
+      const dz = npc.pos.z - pPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestNpc = npc;
+      }
+    }
+    if (!bestNpc) return null;
+
+    const dir = new THREE.Vector3().subVectors(bestNpc.pos, pPos).setY(0);
+    if (dir.lengthSq() < 0.0001) {
+      dir.set(Math.sin(people.player.facing), 0, Math.cos(people.player.facing));
+    } else {
+      dir.normalize();
+    }
+
+    const map = {
+      kick: { reactionType: 'kick_launch', impulse: new THREE.Vector3(dir.x * 10, 4.6, dir.z * 10), opts: {} },
+      chair: { reactionType: 'chair_dizzy', impulse: dir.clone().multiplyScalar(3.0), opts: {} },
+      harrison: { reactionType: 'chair_dizzy', impulse: dir.clone().multiplyScalar(3.0), opts: {} },
+      alcohol: { reactionType: 'sanitizer_slip', impulse: dir.clone().multiplyScalar(1.8), opts: {} },
+      nhis: { reactionType: 'denial_kneel', impulse: dir.clone().multiplyScalar(1.4), opts: {} },
+      laser: { reactionType: 'laser_blind', impulse: dir.clone().multiplyScalar(2.2), opts: { ignite: true } },
+      syringe: { reactionType: 'syringe_hop_flee', impulse: new THREE.Vector3(dir.x * 0.65, 4.6, dir.z * 0.65), opts: {} },
+      shout: { reactionType: 'megaphone_deafen', impulse: dir.clone().multiplyScalar(2.0), opts: {} }
+    };
+    const cfg = map[toolId] || map.kick;
+    people.hitNpc(bestNpc, cfg.impulse, toolId, { ...cfg.opts, reactionType: cfg.reactionType });
+    return {
+      id: bestNpc.id,
+      typeId: bestNpc.typeId,
+      state: bestNpc.state,
+      reactionType: bestNpc.reactionType,
+      y: Number(bestNpc.pos.y.toFixed(3)),
+      airborne: bestNpc.pos.y > 0.05 || (bestNpc.vel?.y || 0) > 0.2,
+      stars: bestNpc.stars || 0
+    };
+  },
+  getNpcReactions: () =>
+    (people?.npcs || []).map((npc) => ({
+      id: npc.id,
+      typeId: npc.typeId,
+      state: npc.state,
+      reactionType: npc.reactionType || null,
+      y: Number(npc.pos.y.toFixed(3)),
+      airborne: npc.pos.y > 0.05 || (npc.vel?.y || 0) > 0.2,
+      stars: npc.stars || 0
+    })),
   triggerRampage: () => {
     triggerRampage();
   },

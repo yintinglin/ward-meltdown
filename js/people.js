@@ -52,18 +52,41 @@ function cacheRestPose(group, bones) {
 
   const rest = {};
   const worldQuat = new THREE.Quaternion();
+  const parentWorldQuat = new THREE.Quaternion();
+  const parentWorldScale = new THREE.Vector3();
   for (const [k, bone] of Object.entries(bones)) {
     if (!bone) continue;
     bone.getWorldQuaternion(worldQuat);
     const invWorld = worldQuat.clone().invert();
+    const upInParent = new THREE.Vector3(0, 1, 0);
+    if (bone.parent) {
+      bone.parent.getWorldQuaternion(parentWorldQuat);
+      bone.parent.getWorldScale(parentWorldScale);
+      upInParent.applyQuaternion(parentWorldQuat.clone().invert()).normalize();
+      const avgScale =
+        (Math.abs(parentWorldScale.x) + Math.abs(parentWorldScale.y) + Math.abs(parentWorldScale.z)) / 3 || 1;
+      upInParent.divideScalar(avgScale);
+    }
     rest[k] = {
+      pos: bone.position.clone(),
       quat: bone.quaternion.clone(),
+      upInParent,
       localX: new THREE.Vector3(1, 0, 0).applyQuaternion(invWorld).normalize(),
       localY: new THREE.Vector3(0, 1, 0).applyQuaternion(invWorld).normalize(),
       localZ: new THREE.Vector3(0, 0, 1).applyQuaternion(invWorld).normalize()
     };
   }
   return rest;
+}
+
+function lowerPelvis(bones, rest, meters) {
+  if (!bones.pelvis || !rest.pelvis?.pos) return;
+  const up = rest.pelvis.upInParent;
+  if (up) {
+    bones.pelvis.position.copy(rest.pelvis.pos).addScaledVector(up, -meters);
+  } else {
+    bones.pelvis.position.y = rest.pelvis.pos.y - meters;
+  }
 }
 
 function applyCharDelta(bones, rest, key, rx, ry, rz) {
@@ -327,6 +350,30 @@ function createHeldToolMeshes() {
   return tools;
 }
 
+const REACTION_STATES = new Set([
+  'knocked_fly',
+  'slip_fall',
+  'kick_launch',
+  'chair_dizzy',
+  'sanitizer_slip',
+  'denial_kneel',
+  'laser_blind',
+  'syringe_hop_flee',
+  'megaphone_deafen'
+]);
+
+const TOOL_TO_REACTION = {
+  kick: 'kick_launch',
+  chair: 'chair_dizzy',
+  harrison: 'chair_dizzy',
+  alcohol: 'sanitizer_slip',
+  nhis: 'denial_kneel',
+  laser: 'laser_blind',
+  syringe: 'syringe_hop_flee',
+  shout: 'megaphone_deafen',
+  slip: 'sanitizer_slip'
+};
+
 export class PeopleManager {
   constructor(scene, bubbleLayer) {
     this.scene = scene;
@@ -337,12 +384,17 @@ export class PeopleManager {
     this.heldToolMeshes = null;
     this.laserTipAnchor = null;
     this.worldData = null;
+    this.fx = null;
     this.contactShadowTex = createContactShadowTex();
     this.targetLockRing = this._createTargetLockRing();
   }
 
   setWorldData(worldData) {
     this.worldData = worldData;
+  }
+
+  setFXManager(fx) {
+    this.fx = fx;
   }
 
   _createTargetLockRing() {
@@ -527,6 +579,9 @@ export class PeopleManager {
         wanderTimer: 1 + Math.random() * 3,
         state: 'idle',
         stateTimer: 0,
+        reactionType: null,
+        reactionElapsed: 0,
+        stars: 0,
         hitCount: 0,
         ignited: false,
         igniteTimer: 0,
@@ -608,6 +663,9 @@ export class PeopleManager {
         wanderTimer: 2.0,
         state: 'bedridden',
         stateTimer: 0,
+        reactionType: null,
+        reactionElapsed: 0,
+        stars: 0,
         hitCount: 0,
         ignited: false,
         igniteTimer: 0,
@@ -715,6 +773,9 @@ export class PeopleManager {
     npc.hitCount++;
     npc.vel.copy(impulse);
     npc.state = 'knocked_fly';
+    npc.reactionType = 'kick_launch';
+    npc.reactionElapsed = 0;
+    npc.stars = 0;
     npc.stateTimer = 1.45;
     const now = performance.now();
     npc.lastHitBubbleAt = now;
@@ -775,72 +836,122 @@ export class PeopleManager {
     return line;
   }
 
-  hitNpc(npc, impulseVec, toolId, { slip = false, ignite = false } = {}) {
+  hitNpc(npc, impulseVec, toolId, { slip = false, ignite = false, reactionType = null } = {}) {
     if (npc.isBedridden) {
       const cx = npc.bedCenterPos ? npc.bedCenterPos.x : npc.pos.x;
       const cz = npc.bedCenterPos ? npc.bedCenterPos.z : npc.pos.z;
       this._releaseBedPatient(npc);
       npc.pos.set(cx, Math.max(0.65, npc.pos.y), cz);
-      impulseVec = impulseVec.clone();
+      impulseVec = impulseVec ? impulseVec.clone() : new THREE.Vector3(0, 5.2, 0);
       impulseVec.y = Math.max(impulseVec.y, 4.8);
+      reactionType = 'kick_launch';
     }
     npc.hitCount++;
-    impulseVec = impulseVec.clone();
+    impulseVec = impulseVec ? impulseVec.clone() : new THREE.Vector3();
 
-    // Anti-player-clipping: ensure initial knockback velocity strictly pushes away from player
-    if (this.player) {
-      let ax = npc.pos.x - this.player.pos.x;
-      let az = npc.pos.z - this.player.pos.z;
-      const dist = Math.hypot(ax, az);
-      if (dist > 0.001) {
-        ax /= dist;
-        az /= dist;
-      } else {
-        ax = Math.sin(this.player.facing);
-        az = Math.cos(this.player.facing);
-      }
-      const outwardDot = impulseVec.x * ax + impulseVec.z * az;
-      if (outwardDot < 2.5) {
-        impulseVec.x += ax * (2.5 - outwardDot);
-        impulseVec.z += az * (2.5 - outwardDot);
-      }
-    }
+    const normalizedTool = toolId === 'harrison' ? 'chair' : toolId;
+    const resolvedReaction = reactionType || (slip ? 'sanitizer_slip' : (TOOL_TO_REACTION[normalizedTool] || 'kick_launch'));
+    npc.reactionType = resolvedReaction;
+    npc.reactionElapsed = 0;
+    npc.stars = 0;
+    npc.lastHitTool = normalizedTool;
 
-    npc.vel.copy(impulseVec);
-    npc.slipCooldown = slip ? 2.2 : npc.slipCooldown;
-    npc.lastHitTool = toolId === 'harrison' ? 'chair' : toolId;
     const now = performance.now();
     npc.lastHitBubbleAt = now;
     npc.lastHitAt = now;
 
-    // Aerial tumble & ground-bounce state
-    npc.tumblePitch = 0;
-    npc.tumbleRoll = 0;
-    npc.tumbleYaw = 0;
-    npc.tumbleVelPitch = slip ? -4.2 : (6.8 + Math.random() * 3.4);
-    npc.tumbleVelRoll = (Math.random() - 0.5) * 4.8;
-    npc.tumbleVelYaw = (Math.random() - 0.5) * 4.2;
-    npc.bounced = false;
-    npc.dazedTimer = 0;
-
-    if (slip) {
-      npc.state = 'slip_fall';
-      npc.stateTimer = 1.65;
-      this.say(npc, this.pickHitLine(npc, 'slip'), 3.2, false, 3);
+    // Compute horizontal direction away from player for grounded reactions
+    let awayX = npc.pos.x - (this.player ? this.player.pos.x : 0);
+    let awayZ = npc.pos.z - (this.player ? this.player.pos.z : 0);
+    const awayLen = Math.hypot(awayX, awayZ);
+    if (awayLen > 0.001) {
+      awayX /= awayLen;
+      awayZ /= awayLen;
+    } else if (this.player) {
+      awayX = Math.sin(this.player.facing);
+      awayZ = Math.cos(this.player.facing);
     } else {
-      npc.state = 'knocked_fly';
-      npc.stateTimer = 1.05;
-      this.say(npc, this.pickHitLine(npc, npc.lastHitTool), 3.2, npc.arch.behavior === 'scold', 3);
+      awayX = 0;
+      awayZ = 1;
     }
+
+    if (resolvedReaction === 'kick_launch') {
+      // Anti-player-clipping: ensure initial knockback velocity strictly pushes away from player
+      if (this.player) {
+        const outwardDot = impulseVec.x * awayX + impulseVec.z * awayZ;
+        if (outwardDot < 2.5) {
+          impulseVec.x += awayX * (2.5 - outwardDot);
+          impulseVec.z += awayZ * (2.5 - outwardDot);
+        }
+      }
+      npc.vel.copy(impulseVec);
+      npc.tumblePitch = 0;
+      npc.tumbleRoll = 0;
+      npc.tumbleYaw = 0;
+      npc.tumbleVelPitch = 6.8 + Math.random() * 3.4;
+      npc.tumbleVelRoll = (Math.random() - 0.5) * 4.8;
+      npc.tumbleVelYaw = (Math.random() - 0.5) * 4.2;
+      npc.bounced = false;
+      npc.dazedTimer = 0;
+      npc.state = 'kick_launch';
+      npc.stateTimer = 1.05;
+      if (impulseVec.lengthSq() > 0.05) {
+        npc.facing = Math.atan2(impulseVec.x, impulseVec.z);
+      }
+    } else if (resolvedReaction === 'chair_dizzy') {
+      npc.pos.y = 0;
+      npc.vel.set(awayX * 3.0, 0, awayZ * 3.0);
+      npc.state = 'chair_dizzy';
+      npc.stateTimer = 2.45;
+      npc.facing = Math.atan2(-awayX, -awayZ);
+      this.fx?.spawnDizzyStars(npc, 2.45);
+      npc.stars = 3;
+    } else if (resolvedReaction === 'sanitizer_slip') {
+      npc.pos.y = 0;
+      npc.vel.set(awayX * 1.6, 0, awayZ * 1.6);
+      npc.slipCooldown = 2.5;
+      npc.state = 'sanitizer_slip';
+      npc.stateTimer = 2.25;
+      npc.facing = Math.atan2(-awayX, -awayZ);
+    } else if (resolvedReaction === 'denial_kneel') {
+      npc.pos.y = 0;
+      npc.vel.set(awayX * 1.2, 0, awayZ * 1.2);
+      npc.state = 'denial_kneel';
+      npc.stateTimer = 2.42;
+      npc.facing = Math.atan2(-awayX, -awayZ);
+      this.fx?.spawnDenialPapers?.(npc);
+    } else if (resolvedReaction === 'laser_blind') {
+      npc.pos.y = 0;
+      npc.vel.set(awayX * 2.2, 0, awayZ * 2.2);
+      npc.state = 'laser_blind';
+      npc.stateTimer = 2.05;
+      npc.facing = Math.atan2(-awayX, -awayZ);
+    } else if (resolvedReaction === 'syringe_hop_flee') {
+      npc.pos.y = 0;
+      npc.vel.set(awayX * 0.65, 4.6, awayZ * 0.65);
+      npc.state = 'syringe_hop_flee';
+      npc.stateTimer = 2.2;
+      npc.facing = Math.atan2(awayX, awayZ);
+    } else if (resolvedReaction === 'megaphone_deafen') {
+      npc.pos.y = 0;
+      npc.vel.set(awayX * 2.0, 0, awayZ * 2.0);
+      npc.state = 'megaphone_deafen';
+      npc.stateTimer = 2.2;
+      npc.facing = Math.atan2(-awayX, -awayZ);
+    }
+
+    npc.slipCooldown = slip ? 2.5 : npc.slipCooldown;
+    this.say(
+      npc,
+      this.pickHitLine(npc, slip ? 'slip' : npc.lastHitTool),
+      3.2,
+      npc.arch.behavior === 'scold',
+      3
+    );
 
     if (ignite) {
       npc.ignited = true;
       npc.igniteTimer = 5.5;
-    }
-
-    // Face away from impulse
-    if (impulseVec.lengthSq() > 0.05) {
-      npc.facing = Math.atan2(impulseVec.x, impulseVec.z);
     }
   }
 
@@ -863,7 +974,7 @@ export class PeopleManager {
     let bestDistSq = maxRange * maxRange;
 
     for (const npc of this.npcs) {
-      if (npc.state === 'knocked_fly') continue;
+      if (npc.state === 'knocked_fly' || npc.state === 'kick_launch') continue;
       const tPos = npc.isBedridden && npc.bedCenterPos ? npc.bedCenterPos : npc.pos;
       const dx = tPos.x - p.pos.x;
       const dz = tPos.z - p.pos.z;
@@ -1073,13 +1184,13 @@ export class PeopleManager {
       }
 
       // Check wet puddle slip
-      if (npc.slipCooldown <= 0 && npc.state !== 'slip_fall' && npc.state !== 'knocked_fly') {
+      if (npc.slipCooldown <= 0 && !REACTION_STATES.has(npc.state)) {
         for (const pud of puddles) {
           const dx = npc.pos.x - pud.x;
           const dz = npc.pos.z - pud.z;
           if (dx * dx + dz * dz < pud.radius * pud.radius) {
-            const slideDir = new THREE.Vector3(Math.sin(npc.facing), 1.6, Math.cos(npc.facing)).multiplyScalar(4.2);
-            this.hitNpc(npc, slideDir, 'slip', { slip: true });
+            const slideDir = new THREE.Vector3(Math.sin(npc.facing), 0, Math.cos(npc.facing)).multiplyScalar(3.2);
+            this.hitNpc(npc, slideDir, 'slip', { slip: true, reactionType: 'sanitizer_slip' });
             if (pud.onSlip) pud.onSlip(npc);
             break;
           }
@@ -1087,8 +1198,9 @@ export class PeopleManager {
       }
 
       // Physics integration for NPC
-      if (npc.state === 'knocked_fly' || npc.state === 'slip_fall') {
+      if (npc.state === 'knocked_fly' || npc.state === 'kick_launch' || npc.state === 'slip_fall') {
         npc.stateTimer -= dt;
+        npc.reactionElapsed = (npc.reactionElapsed || 0) + dt;
         npc.pos.addScaledVector(npc.vel, dt);
         npc.vel.y -= 16 * dt;
         npc.vel.x *= Math.pow(0.22, dt);
@@ -1150,6 +1262,8 @@ export class PeopleManager {
         }
         if (npc.stateTimer <= 0) {
           npc.pos.y = 0;
+          npc.reactionType = null;
+          npc.stars = 0;
           const freshHit = performance.now() - (npc.lastHitBubbleAt || 0) < 1500;
           if (npc.arch.behavior === 'scold' && Math.random() < 0.65) {
             npc.state = 'chase_scold';
@@ -1164,6 +1278,123 @@ export class PeopleManager {
               this.say(npc, this.pickHitLine(npc, 'flee'), 2.6, false);
             }
           }
+        }
+      } else if (npc.state === 'chair_dizzy') {
+        npc.stateTimer -= dt;
+        npc.reactionElapsed = (npc.reactionElapsed || 0) + dt;
+        npc.pos.y = 0;
+        if (npc.reactionElapsed < 0.35) {
+          npc.pos.addScaledVector(npc.vel, dt);
+          npc.vel.x *= Math.pow(0.08, dt);
+          npc.vel.z *= Math.pow(0.08, dt);
+        } else {
+          npc.vel.set(0, 0, 0);
+        }
+        if (npc.stateTimer <= 0) {
+          npc.pos.y = 0;
+          npc.reactionType = null;
+          npc.stars = 0;
+          npc.state = npc.arch.behavior === 'scold' ? 'chase_scold' : 'run_flee';
+          npc.stateTimer = 3.2;
+        }
+      } else if (npc.state === 'sanitizer_slip') {
+        npc.stateTimer -= dt;
+        npc.reactionElapsed = (npc.reactionElapsed || 0) + dt;
+        npc.pos.y = 0;
+        if (npc.reactionElapsed < 0.6) {
+          // Rubbing eyes in place with slight squirm
+          npc.pos.addScaledVector(npc.vel, dt * 0.25);
+          npc.vel.multiplyScalar(Math.pow(0.2, dt));
+        } else {
+          // Feet slip out: short slide along floor, never high airborne
+          const slideTime = npc.reactionElapsed - 0.6;
+          if (slideTime < 0.35) {
+            const away = new THREE.Vector3().subVectors(npc.pos, playerPos).setY(0);
+            if (away.lengthSq() < 0.001) away.set(0, 0, 1);
+            away.normalize();
+            npc.pos.addScaledVector(away, 2.2 * dt);
+          }
+        }
+        if (npc.stateTimer <= 0) {
+          npc.pos.y = 0;
+          npc.reactionType = null;
+          npc.state = 'run_flee';
+          npc.stateTimer = 3.0;
+        }
+      } else if (npc.state === 'denial_kneel') {
+        npc.stateTimer -= dt;
+        npc.reactionElapsed = (npc.reactionElapsed || 0) + dt;
+        npc.pos.y = 0;
+        if (npc.reactionElapsed < 0.22) {
+          npc.pos.addScaledVector(npc.vel, dt * 0.4);
+          npc.vel.multiplyScalar(Math.pow(0.05, dt));
+        } else {
+          npc.vel.set(0, 0, 0);
+        }
+        if (npc.stateTimer <= 0) {
+          npc.pos.y = 0;
+          npc.reactionType = null;
+          npc.state = npc.arch.behavior === 'scold' ? 'chase_scold' : 'run_flee';
+          npc.stateTimer = 3.2;
+        }
+      } else if (npc.state === 'laser_blind') {
+        npc.stateTimer -= dt;
+        npc.reactionElapsed = (npc.reactionElapsed || 0) + dt;
+        npc.pos.y = 0;
+        const away = new THREE.Vector3().subVectors(npc.pos, playerPos).setY(0);
+        if (away.lengthSq() < 0.01) away.set(1, 0, 0);
+        away.normalize();
+        const wobbleSide = new THREE.Vector3(-away.z, 0, away.x).multiplyScalar(Math.sin(npc.animTime * 9) * 0.6);
+        npc.pos.addScaledVector(away, 2.35 * dt);
+        npc.pos.addScaledVector(wobbleSide, dt);
+        npc.facing = Math.atan2(-away.x, -away.z);
+        if (npc.stateTimer <= 0) {
+          npc.pos.y = 0;
+          npc.reactionType = null;
+          npc.state = 'run_flee';
+          npc.stateTimer = 2.8;
+        }
+      } else if (npc.state === 'syringe_hop_flee') {
+        npc.stateTimer -= dt;
+        npc.reactionElapsed = (npc.reactionElapsed || 0) + dt;
+        if (npc.reactionElapsed < 0.52) {
+          // Vertical pain hop in place
+          npc.pos.addScaledVector(npc.vel, dt);
+          npc.vel.y -= 18 * dt;
+          if (npc.pos.y < 0) {
+            npc.pos.y = 0;
+            npc.vel.y = 0;
+          }
+        } else {
+          // Landed: scurry away clutching poked spot
+          npc.pos.y = 0;
+          npc.vel.y = 0;
+          const away = new THREE.Vector3().subVectors(npc.pos, playerPos).setY(0);
+          if (away.lengthSq() < 0.01) away.set(1, 0, 0);
+          away.normalize();
+          npc.pos.addScaledVector(away, 4.25 * dt);
+          npc.facing = Math.atan2(away.x, away.z);
+        }
+        if (npc.stateTimer <= 0) {
+          npc.pos.y = 0;
+          npc.reactionType = null;
+          npc.state = 'run_flee';
+          npc.stateTimer = 2.5;
+        }
+      } else if (npc.state === 'megaphone_deafen') {
+        npc.stateTimer -= dt;
+        npc.reactionElapsed = (npc.reactionElapsed || 0) + dt;
+        npc.pos.y = 0;
+        const away = new THREE.Vector3().subVectors(npc.pos, playerPos).setY(0);
+        if (away.lengthSq() < 0.01) away.set(1, 0, 0);
+        away.normalize();
+        npc.pos.addScaledVector(away, 2.2 * dt);
+        npc.facing = Math.atan2(-away.x, -away.z);
+        if (npc.stateTimer <= 0) {
+          npc.pos.y = 0;
+          npc.reactionType = null;
+          npc.state = 'run_flee';
+          npc.stateTimer = 2.6;
         }
       } else if (npc.state === 'run_flee') {
         npc.stateTimer -= dt;
@@ -1227,7 +1458,7 @@ export class PeopleManager {
             npc.bubbleEl.classList.add('hidden');
           }
         }
-      } else if (Math.random() < dt * 0.18 && npc.state !== 'knocked_fly') {
+      } else if (Math.random() < dt * 0.18 && !REACTION_STATES.has(npc.state)) {
         const lines = npc.arch.idleLines;
         this.say(npc, lines[Math.floor(Math.random() * lines.length)], 3.0, false);
       }
@@ -1241,7 +1472,10 @@ export class PeopleManager {
   _animateCharacter(bones, rest, state, t, timer = 0, isSpeaking = false, npc = null, attackDur = 0.54, activeToolId = null) {
     // Reset all cached bones to relaxed rest first
     for (const key of Object.keys(rest)) {
-      if (bones[key]) bones[key].quaternion.copy(rest[key].quat);
+      if (bones[key]) {
+        bones[key].quaternion.copy(rest[key].quat);
+        if (rest[key].pos) bones[key].position.copy(rest[key].pos);
+      }
     }
 
     if (state === 'bedridden') {
@@ -1335,7 +1569,7 @@ export class PeopleManager {
       return;
     }
 
-    if (state === 'knocked_fly') {
+    if (state === 'knocked_fly' || state === 'kick_launch') {
       // Curled tumbling knockback: spine/spine1 curled forward, hips & knees tucked, arms flailing, real aerial tumble
       const isDazed = npc && npc.pos.y <= 0.02 && npc.vel.y <= 0 && (npc.dazedTimer || 0) > 0.05;
       const flail = isDazed ? Math.sin(t * 6) * 0.18 : Math.sin(t * 20) * 0.62;
@@ -1355,6 +1589,170 @@ export class PeopleManager {
       applyCharDelta(bones, rest, 'rThigh', -1.15 - flail * 0.28, 0, 0);
       applyCharDelta(bones, rest, 'lCalf', 1.65, 0, 0);
       applyCharDelta(bones, rest, 'rCalf', 1.55, 0, 0);
+      return;
+    }
+
+    if (state === 'chair_dizzy') {
+      const elapsed = npc?.reactionElapsed || 0;
+      if (elapsed < 0.35) {
+        // Stagger backward slightly
+        const wobble = Math.sin(t * 18) * 0.14;
+        lowerPelvis(bones, rest, 0.06);
+        applyCharDelta(bones, rest, 'pelvis', -0.18, 0, wobble);
+        applyCharDelta(bones, rest, 'spine', -0.22, 0, 0);
+        applyCharDelta(bones, rest, 'head', -0.25, wobble, 0);
+        applyCharDelta(bones, rest, 'lUpperArm', -1.1, 0, -0.45);
+        applyCharDelta(bones, rest, 'rUpperArm', -1.1, 0, 0.45);
+        applyCharDelta(bones, rest, 'lThigh', -0.35, 0, 0);
+        applyCharDelta(bones, rest, 'rThigh', 0.25, 0, 0);
+      } else {
+        // Weak knees collapse / slumped sitting dizzy on the floor
+        lowerPelvis(bones, rest, 0.72);
+        const sway = Math.sin(t * 4.2) * 0.18;
+        applyCharDelta(bones, rest, 'pelvis', -0.28, 0, sway * 0.5);
+        applyCharDelta(bones, rest, 'spine', 0.46, sway * 0.4, sway * 0.3);
+        applyCharDelta(bones, rest, 'head', 0.4, Math.sin(t * 3.5) * 0.32, sway * 0.6);
+        applyCharDelta(bones, rest, 'lUpperArm', -0.45, 0, -0.55);
+        applyCharDelta(bones, rest, 'rUpperArm', -0.45, 0, 0.55);
+        applyCharDelta(bones, rest, 'lForearm', -0.65, 0, 0);
+        applyCharDelta(bones, rest, 'rForearm', -0.65, 0, 0);
+        applyCharDelta(bones, rest, 'lThigh', -1.35, 0.28, 0);
+        applyCharDelta(bones, rest, 'rThigh', -1.35, -0.28, 0);
+        applyCharDelta(bones, rest, 'lCalf', 0.32, 0, 0);
+        applyCharDelta(bones, rest, 'rCalf', 0.32, 0, 0);
+      }
+      return;
+    }
+
+    if (state === 'sanitizer_slip') {
+      const elapsed = npc?.reactionElapsed || 0;
+      if (elapsed < 0.6) {
+        // Hands covering face & rubbing eyes + squirming in place
+        const rub = Math.sin(t * 22) * 0.16;
+        const squirm = Math.sin(t * 14) * 0.18;
+        applyCharDelta(bones, rest, 'pelvis', 0.08, squirm, squirm * 0.35);
+        applyCharDelta(bones, rest, 'spine', 0.22, -squirm * 0.5, 0);
+        applyCharDelta(bones, rest, 'head', 0.18, rub * 0.4, 0);
+        applyCharDelta(bones, rest, 'lUpperArm', -1.95 + rub, 0.35, -0.25);
+        applyCharDelta(bones, rest, 'rUpperArm', -1.95 - rub, -0.35, 0.25);
+        applyCharDelta(bones, rest, 'lForearm', -1.65, 0, 0);
+        applyCharDelta(bones, rest, 'rForearm', -1.65, 0, 0);
+        applyCharDelta(bones, rest, 'lThigh', -0.28 + squirm * 0.3, 0, 0);
+        applyCharDelta(bones, rest, 'rThigh', -0.28 - squirm * 0.3, 0, 0);
+        applyCharDelta(bones, rest, 'lCalf', 0.48, 0, 0);
+        applyCharDelta(bones, rest, 'rCalf', 0.48, 0, 0);
+      } else {
+        // Feet slip out: flat on back, legs kicked up in the air
+        lowerPelvis(bones, rest, 0.72);
+        const wobble = Math.sin(t * 12) * 0.16;
+        applyCharDelta(bones, rest, 'pelvis', -1.48, 0, wobble);
+        applyCharDelta(bones, rest, 'spine', -0.22, 0, 0);
+        applyCharDelta(bones, rest, 'spine1', -0.14, 0, 0);
+        applyCharDelta(bones, rest, 'lUpperArm', -2.15, 0, -0.45);
+        applyCharDelta(bones, rest, 'rUpperArm', -2.15, 0, 0.45);
+        applyCharDelta(bones, rest, 'lForearm', -0.45, 0, 0);
+        applyCharDelta(bones, rest, 'rForearm', -0.45, 0, 0);
+        applyCharDelta(bones, rest, 'lThigh', -1.32 + Math.sin(t * 16) * 0.22, 0, 0);
+        applyCharDelta(bones, rest, 'rThigh', -1.22 - Math.sin(t * 16) * 0.22, 0, 0);
+        applyCharDelta(bones, rest, 'lCalf', 0.45, 0, 0);
+        applyCharDelta(bones, rest, 'rCalf', 0.55, 0, 0);
+      }
+      return;
+    }
+
+    if (state === 'denial_kneel') {
+      const elapsed = npc?.reactionElapsed || 0;
+      if (elapsed < 0.18) {
+        // Shocked freeze
+        applyCharDelta(bones, rest, 'spine', -0.06, 0, 0);
+        applyCharDelta(bones, rest, 'head', -0.12, 0, 0);
+        applyCharDelta(bones, rest, 'lUpperArm', -0.85, 0, -0.35);
+        applyCharDelta(bones, rest, 'rUpperArm', -0.85, 0, 0.35);
+        applyCharDelta(bones, rest, 'lForearm', -0.95, 0, 0);
+        applyCharDelta(bones, rest, 'rForearm', -0.95, 0, 0);
+      } else {
+        // Drop to both knees, upright/slightly forward torso, clutch head, shake head violently
+        lowerPelvis(bones, rest, 0.48);
+        const shake = Math.sin(t * 24) * 0.45;
+        applyCharDelta(bones, rest, 'pelvis', 0.06, 0, 0);
+        applyCharDelta(bones, rest, 'spine', 0.18, shake * 0.22, 0);
+        applyCharDelta(bones, rest, 'head', 0.16, shake, shake * 0.2);
+        applyCharDelta(bones, rest, 'lUpperArm', -2.15, 0.32, -0.35);
+        applyCharDelta(bones, rest, 'rUpperArm', -2.15, -0.32, 0.35);
+        applyCharDelta(bones, rest, 'lForearm', -1.85, 0, 0);
+        applyCharDelta(bones, rest, 'rForearm', -1.85, 0, 0);
+        applyCharDelta(bones, rest, 'lThigh', -0.18, 0.12, 0);
+        applyCharDelta(bones, rest, 'rThigh', -0.18, -0.12, 0);
+        applyCharDelta(bones, rest, 'lCalf', 1.85, 0, 0);
+        applyCharDelta(bones, rest, 'rCalf', 1.85, 0, 0);
+      }
+      return;
+    }
+
+    if (state === 'laser_blind') {
+      // Hands shielding eyes, head turned/tilted away, hunched shoulders, stumbling backward
+      const step = Math.sin(t * 10) * 0.42;
+      applyCharDelta(bones, rest, 'pelvis', -0.08, 0, Math.sin(t * 8) * 0.08);
+      applyCharDelta(bones, rest, 'spine', 0.26, 0.18, 0);
+      applyCharDelta(bones, rest, 'head', -0.28, 0.48, -0.15);
+      applyCharDelta(bones, rest, 'lUpperArm', -1.85, 0.38, -0.25);
+      applyCharDelta(bones, rest, 'rUpperArm', -1.95, -0.38, 0.25);
+      applyCharDelta(bones, rest, 'lForearm', -1.58, 0, 0);
+      applyCharDelta(bones, rest, 'rForearm', -1.58, 0, 0);
+      applyCharDelta(bones, rest, 'lThigh', -step, 0, 0);
+      applyCharDelta(bones, rest, 'rThigh', step, 0, 0);
+      applyCharDelta(bones, rest, 'lCalf', Math.max(0, -step) * 0.6, 0, 0);
+      applyCharDelta(bones, rest, 'rCalf', Math.max(0, step) * 0.6, 0, 0);
+      return;
+    }
+
+    if (state === 'syringe_hop_flee') {
+      const elapsed = npc?.reactionElapsed || 0;
+      if (elapsed < 0.52) {
+        // Pain hop in place, one hand clutching poked buttock/hip
+        applyCharDelta(bones, rest, 'pelvis', -0.12, 0.15, 0);
+        applyCharDelta(bones, rest, 'spine', -0.22, 0, 0);
+        applyCharDelta(bones, rest, 'head', -0.28, 0, 0);
+        applyCharDelta(bones, rest, 'rUpperArm', 0.55, -0.35, 0.18);
+        applyCharDelta(bones, rest, 'rForearm', -1.35, 0, 0);
+        applyCharDelta(bones, rest, 'lUpperArm', -2.05, 0, -0.35);
+        applyCharDelta(bones, rest, 'lForearm', -0.45, 0, 0);
+        applyCharDelta(bones, rest, 'lThigh', -0.55, 0, 0);
+        applyCharDelta(bones, rest, 'rThigh', -0.55, 0, 0);
+        applyCharDelta(bones, rest, 'lCalf', 1.15, 0, 0);
+        applyCharDelta(bones, rest, 'rCalf', 1.15, 0, 0);
+      } else {
+        // Scurry away clutching poked spot with right hand, left arm flailing
+        const swing = Math.sin(t * 14) * 0.65;
+        applyCharDelta(bones, rest, 'spine', 0.22, Math.cos(t * 14) * 0.08, 0);
+        applyCharDelta(bones, rest, 'rUpperArm', 0.52, -0.35, 0.16);
+        applyCharDelta(bones, rest, 'rForearm', -1.32, 0, 0);
+        applyCharDelta(bones, rest, 'lUpperArm', -2.25 + Math.sin(t * 16) * 0.28, 0, -0.2);
+        applyCharDelta(bones, rest, 'lForearm', -0.45, 0, 0);
+        applyCharDelta(bones, rest, 'lThigh', -swing, 0, 0);
+        applyCharDelta(bones, rest, 'rThigh', swing, 0, 0);
+        applyCharDelta(bones, rest, 'lCalf', Math.max(0, swing) * 0.7, 0, 0);
+        applyCharDelta(bones, rest, 'rCalf', Math.max(0, -swing) * 0.7, 0, 0);
+      }
+      return;
+    }
+
+    if (state === 'megaphone_deafen') {
+      // Both hands tightly covering ears, crouched low, trembling violently, backing away
+      lowerPelvis(bones, rest, 0.28);
+      const tremble = Math.sin(t * 36) * 0.12;
+      const step = Math.sin(t * 11) * 0.32;
+      applyCharDelta(bones, rest, 'pelvis', 0.12, tremble, tremble * 0.6);
+      applyCharDelta(bones, rest, 'spine', 0.36, -tremble * 0.5, 0);
+      applyCharDelta(bones, rest, 'head', 0.22, Math.sin(t * 30) * 0.16, tremble * 0.8);
+      applyCharDelta(bones, rest, 'lUpperArm', -1.65, 0.15, -0.62);
+      applyCharDelta(bones, rest, 'rUpperArm', -1.65, -0.15, 0.62);
+      applyCharDelta(bones, rest, 'lForearm', -1.92, 0, 0);
+      applyCharDelta(bones, rest, 'rForearm', -1.92, 0, 0);
+      applyCharDelta(bones, rest, 'lThigh', -0.78 - step, 0, 0);
+      applyCharDelta(bones, rest, 'rThigh', -0.78 + step, 0, 0);
+      applyCharDelta(bones, rest, 'lCalf', 1.25, 0, 0);
+      applyCharDelta(bones, rest, 'rCalf', 1.25, 0, 0);
       return;
     }
 

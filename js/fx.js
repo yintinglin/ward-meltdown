@@ -23,6 +23,7 @@ export class FXManager {
     this.puddles = [];
     this.beams = [];
     this.flames = [];
+    this.dizzyStars = [];
     this.lastLaserBeam = { start: null, end: null, active: false };
 
     this.ignitionCount = 0;
@@ -278,6 +279,49 @@ export class FXManager {
     }
   }
 
+  spawnDenialPapers(npc) {
+    if (!npc || !npc.pos) return;
+    const geo = new THREE.PlaneGeometry(0.42, 0.52);
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.getNhisPaperTexture(),
+      side: THREE.DoubleSide
+    });
+    const fwdX = Math.sin(npc.facing || 0);
+    const fwdZ = Math.cos(npc.facing || 0);
+    for (let i = 0; i < 8; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      const ang = (i / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const dist = 0.18 + Math.random() * 0.36;
+      const isFaceSheet = i < 3;
+      m.position.set(
+        npc.pos.x + (isFaceSheet ? fwdX * 0.28 : Math.cos(ang) * dist),
+        isFaceSheet ? 1.15 + Math.random() * 0.35 : 0.9 + Math.random() * 0.65,
+        npc.pos.z + (isFaceSheet ? fwdZ * 0.28 : Math.sin(ang) * dist)
+      );
+      m.rotation.set(
+        (Math.random() - 0.5) * 1.2,
+        (npc.facing || 0) + (Math.random() - 0.5) * 1.2,
+        (Math.random() - 0.5) * 0.9
+      );
+      this.scene.add(m);
+      this.particles.push({
+        mesh: m,
+        vel: new THREE.Vector3(
+          Math.cos(ang) * (0.45 + Math.random() * 1.1),
+          0.35 + Math.random() * 0.85,
+          Math.sin(ang) * (0.45 + Math.random() * 1.1)
+        ),
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 5.5,
+          (Math.random() - 0.5) * 6.5,
+          (Math.random() - 0.5) * 5.5
+        ),
+        life: 1.65 + Math.random() * 0.65,
+        gravity: 1.35
+      });
+    }
+  }
+
   spawnAlcoholMist(origin, dir, upgraded = false, onSlipCallback = null) {
     const count = upgraded ? 22 : 16;
     const geo = new THREE.SphereGeometry(0.068, 6, 6);
@@ -390,6 +434,60 @@ export class FXManager {
       return true;
     }
     return false;
+  }
+
+  spawnDizzyStars(npc, duration = 2.4) {
+    if (!npc || !npc.pos) return;
+    // Remove any existing dizzy stars on this NPC first
+    for (let i = this.dizzyStars.length - 1; i >= 0; i--) {
+      if (this.dizzyStars[i].npc === npc) {
+        this.scene.remove(this.dizzyStars[i].group);
+        this.dizzyStars.splice(i, 1);
+      }
+    }
+
+    const group = new THREE.Group();
+    const starShape = new THREE.Shape();
+    const spikes = 5;
+    const outerR = 0.165;
+    const innerR = 0.075;
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i / (spikes * 2)) * Math.PI * 2 - Math.PI / 2;
+      if (i === 0) starShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else starShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    starShape.closePath();
+
+    const starGeo = new THREE.ExtrudeGeometry(starShape, {
+      depth: 0.036,
+      bevelEnabled: true,
+      bevelThickness: 0.01,
+      bevelSize: 0.008,
+      bevelSegments: 1
+    });
+    starGeo.center();
+    const starMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.05,
+      roughness: 0.2,
+      metalness: 0.25
+    });
+
+    const radius = 0.42;
+    for (let i = 0; i < 3; i++) {
+      const ang = (i / 3) * Math.PI * 2;
+      const star = new THREE.Mesh(starGeo, starMat);
+      star.position.set(Math.cos(ang) * radius, 0, Math.sin(ang) * radius);
+      star.rotation.x = 0.32;
+      group.add(star);
+    }
+
+    group.position.set(npc.pos.x, npc.pos.y + 1.65, npc.pos.z);
+    this.scene.add(group);
+    npc.stars = 3;
+    this.dizzyStars.push({ group, npc, life: duration, angle: 0 });
   }
 
   spawnRing(pos, maxRadius = 2.4, color = 0xf59e0b, duration = 0.45) {
@@ -515,6 +613,28 @@ export class FXManager {
         f.mesh.position.set(tp.x, (f.target.height || 1.6) + 0.35, tp.z);
         f.mesh.scale.y = 0.85 + Math.sin(performance.now() * 0.02) * 0.25;
       }
+    }
+
+    // Orbiting golden dizzy stars (chair_dizzy)
+    for (let i = this.dizzyStars.length - 1; i >= 0; i--) {
+      const ds = this.dizzyStars[i];
+      ds.life -= dt;
+      if (ds.life <= 0 || !ds.npc || ds.npc.reactionType !== 'chair_dizzy') {
+        this.scene.remove(ds.group);
+        if (ds.npc) ds.npc.stars = 0;
+        this.dizzyStars.splice(i, 1);
+        continue;
+      }
+      ds.angle += dt * 5.2;
+      const elapsed = ds.npc.reactionElapsed || 0;
+      const headH = elapsed < 0.35 ? 1.65 : 1.18;
+      ds.group.position.set(ds.npc.pos.x, ds.npc.pos.y + headH, ds.npc.pos.z);
+      ds.group.rotation.y = ds.angle;
+      ds.group.children.forEach((star, idx) => {
+        star.rotation.y += dt * 4.5;
+        star.rotation.z += dt * 2.2;
+        star.position.y = Math.sin(ds.angle * 1.5 + idx * 2.1) * 0.06;
+      });
     }
 
     // Puddles

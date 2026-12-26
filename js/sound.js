@@ -189,6 +189,16 @@ export class SoundManager {
     this._noise(0.06, 2600, 'highpass', 0.12);
   }
 
+  playCloseupClatter(batchCount = 1) {
+    const n = Math.min(4, Math.max(1, batchCount));
+    for (let i = 0; i < n; i++) {
+      const delay = i * 0.042;
+      const base = 520 + Math.random() * 380;
+      this._tone(base, base * 0.62, 0.075, 'triangle', 0.16, delay);
+      this._noise(0.055, 2200 + Math.random() * 900, 'bandpass', 0.14, delay);
+    }
+  }
+
   playUiClick() {
     this._tone(640, 820, 0.055, 'sine', 0.14);
   }

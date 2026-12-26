@@ -896,16 +896,22 @@ button:active {
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
 }
 
+.closeup-card {
+  width: min(580px, 95vw);
+  max-height: 92dvh;
+  padding: 16px;
+}
+
 .closeup-header {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .closeup-title {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 900;
 }
 
@@ -922,6 +928,7 @@ button:active {
   background: rgba(255, 255, 255, 0.12);
   color: #fff;
   font-size: 16px;
+  flex-shrink: 0;
 }
 
 .closeup-progress-row {
@@ -939,11 +946,18 @@ button:active {
 #closeup-canvas {
   width: 100%;
   height: auto;
+  aspect-ratio: 4 / 3;
+  max-height: 62dvh;
   border-radius: 14px;
   background: #1e293b;
   border: 1px solid var(--border);
   display: block;
   touch-action: none;
+  cursor: grab;
+}
+
+#closeup-canvas:active {
+  cursor: grabbing;
 }
 
 .pause-card {

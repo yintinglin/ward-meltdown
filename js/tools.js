@@ -262,7 +262,7 @@ export class ToolSystem {
         this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
       } else {
         const force = boosted ? 12.5 : 10.0;
-        this.people.hitNpc(npc, new THREE.Vector3(dir.x * force, 4.6, dir.z * force), 'kick');
+        this.people.hitNpc(npc, new THREE.Vector3(dir.x * force, 4.6, dir.z * force), 'kick', { reactionType: 'kick_launch' });
       }
       this.fx.spawnDustPuff(tPos.clone().add(new THREE.Vector3(0, 0.15, 0)), dir, 8);
       this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '踹飛！', tPos.clone().add(new THREE.Vector3(0, 1.7, 0)), '#fde047');
@@ -303,14 +303,13 @@ export class ToolSystem {
       if (npc.isBedridden) {
         this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
       } else {
-        const side = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar(2.6);
-        const imp = dir.clone().multiplyScalar(boosted ? 11.5 : 9.4).add(side);
-        imp.y = 4.8;
-        this.people.hitNpc(npc, imp, 'chair');
+        const imp = dir.clone().multiplyScalar(boosted ? 3.8 : 3.0);
+        imp.y = 0;
+        this.people.hitNpc(npc, imp, 'chair', { reactionType: 'chair_dizzy' });
       }
       const hitPos = tPos.clone().add(new THREE.Vector3(0, 1.2, 0));
       this.fx.spawnContactSparks(hitPos, dir, 10);
-      this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '抄椅子砸飛！', tPos.clone().add(new THREE.Vector3(0, 1.75, 0)), '#fde047');
+      this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '抄椅子砸暈！', tPos.clone().add(new THREE.Vector3(0, 1.75, 0)), '#fde047');
       this.onMissionEvent({ type: 'tool_any', toolId: 'chair', npc });
       this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
       this.lastAttackHitCount++;
@@ -359,13 +358,13 @@ export class ToolSystem {
       if (npc.isBedridden) {
         this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
       } else if (upgraded) {
-        const imp = dir.clone().multiplyScalar(7.5);
-        imp.y = 2.6;
-        this.people.hitNpc(npc, imp, 'alcohol');
+        const imp = dir.clone().multiplyScalar(2.4);
+        imp.y = 0;
+        this.people.hitNpc(npc, imp, 'alcohol', { reactionType: 'sanitizer_slip' });
       } else {
-        const imp = dir.clone().multiplyScalar(2.8);
-        imp.y = 1.4;
-        this.people.hitNpc(npc, imp, 'alcohol');
+        const imp = dir.clone().multiplyScalar(1.6);
+        imp.y = 0;
+        this.people.hitNpc(npc, imp, 'alcohol', { reactionType: 'sanitizer_slip' });
       }
       this._awardHit(
         tool.baseScore * (upgraded ? 1.0 : 0.65) * npc.arch.scoreMult,
@@ -445,7 +444,7 @@ export class ToolSystem {
       if (npc.isBedridden) {
         this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
       } else {
-        this.people.hitNpc(npc, dir.clone().multiplyScalar(4.5).add(new THREE.Vector3(0, 2.4, 0)), 'laser', { ignite: true });
+        this.people.hitNpc(npc, dir.clone().multiplyScalar(2.2), 'laser', { ignite: true, reactionType: 'laser_blind' });
       }
       this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '羞恥燃燒！', end.clone().add(new THREE.Vector3(0, 0.4, 0)), '#fb923c');
       this.onMissionEvent({ type: 'ignite', npc });
@@ -504,10 +503,10 @@ export class ToolSystem {
       if (npc.isBedridden) {
         this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
       } else {
-        const launch = new THREE.Vector3(dir.x * 9.5, 9.5, dir.z * 9.5);
-        this.people.hitNpc(npc, launch, 'syringe');
+        const hop = new THREE.Vector3(dir.x * 0.65, 4.6, dir.z * 0.65);
+        this.people.hitNpc(npc, hop, 'syringe', { reactionType: 'syringe_hop_flee' });
       }
-      this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '戳飛！', tPos.clone().add(new THREE.Vector3(0, 1.8, 0)), '#e2e8f0');
+      this._awardHit(tool.baseScore * npc.arch.scoreMult, varietyMult, '痛到跳起來！', tPos.clone().add(new THREE.Vector3(0, 1.8, 0)), '#e2e8f0');
       this.onMissionEvent({ type: 'tool_hit', toolId: 'syringe', npc });
       this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
       this.lastAttackHitCount++;
@@ -556,12 +555,8 @@ export class ToolSystem {
           if (npc.isBedridden) {
             this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
           } else {
-            const push = _toTarget.clone().setY(0).normalize();
-            npc.pos.addScaledVector(push, 0.65);
-            npc.hitCount++;
-            npc.state = 'run_flee';
-            npc.stateTimer = 4.0;
-            this.people.say(npc, this.people.pickHitLine(npc, 'shout'), 3.2, false);
+            const push = _toTarget.clone().setY(0).normalize().multiplyScalar(2.0);
+            this.people.hitNpc(npc, push, 'shout', { reactionType: 'megaphone_deafen' });
           }
           this._awardHit(tool.baseScore * 0.55 * npc.arch.scoreMult, varietyMult, '嚇逃！', tPos.clone().add(new THREE.Vector3(0, 1.7, 0)), '#fb923c');
           this.onMissionEvent({ type: 'target_hit', targetId: npc.typeId, npc });
@@ -725,9 +720,8 @@ export class ToolSystem {
           if (npc.isBedridden) {
             this.people.catapultBedPatient(npc.bedIndex, npc.bedCenterPos || tPos);
           } else {
-            const imp = p.vel.clone().setY(0).normalize().multiplyScalar(7.5);
-            imp.y = 3.2;
-            this.people.hitNpc(npc, imp, 'nhis');
+            const imp = p.vel.clone().setY(0).normalize().multiplyScalar(1.4);
+            this.people.hitNpc(npc, imp, 'nhis', { reactionType: 'denial_kneel' });
           }
           this.fx.spawnPapers(tPos, p.vel.clone().normalize(), 6);
           this.fx.addCameraShake(0.1);
