@@ -20,7 +20,7 @@ import { FXManager } from './fx.js';
 import { SoundManager } from './sound.js';
 import { ToolSystem } from './tools.js';
 import { CloseupMiniGame } from './closeup.js';
-import { ReplayManager, generateScoreCardPNG } from './replay.js';
+import { generateScoreCardPNG } from './replay.js';
 
 const BEST_SCORE_KEY = 'ward_meltdown_best_score';
 
@@ -81,12 +81,7 @@ const btnResume = document.getElementById('btn-resume');
 const btnRestart = document.getElementById('btn-restart');
 const btnBackTitle = document.getElementById('btn-back-title');
 
-const replayOverlay = document.getElementById('replay-overlay');
-const replayBannerTextEl = document.getElementById('replay-banner-text');
-const btnSkipReplay = document.getElementById('btn-skip-replay');
-
 const endScreen = document.getElementById('end-screen');
-const endReplayBanner = document.getElementById('end-replay-banner');
 const endTitleEl = document.getElementById('end-title');
 const endSubtitleEl = document.getElementById('end-subtitle');
 const endNewRecordEl = document.getElementById('end-new-record');
@@ -94,7 +89,6 @@ const statScoreEl = document.getElementById('stat-score');
 const statPeopleEl = document.getElementById('stat-people');
 const statPropsEl = document.getElementById('stat-props');
 const statMissionsEl = document.getElementById('stat-missions');
-const btnRewatchReplay = document.getElementById('btn-rewatch-replay');
 const btnDownloadCard = document.getElementById('btn-download-card');
 const btnPlayAgain = document.getElementById('btn-play-again');
 const btnPlayFree = document.getElementById('btn-play-free');
@@ -107,10 +101,10 @@ const isMobilePerf = isTouchDevice || window.innerWidth <= 768;
 const quality = isMobilePerf ? 'low' : 'high';
 
 let renderer, scene, camera;
-let rapierWorld, worldData, people, fx, sound, tools, closeup, replay;
+let rapierWorld, worldData, people, fx, sound, tools, closeup;
 
 const state = {
-  phase: 'loading', // loading | title | playing | paused | replay | ended
+  phase: 'loading', // loading | title | playing | paused | ended
   mode: 'timed',    // timed | free
   score: 0,
   bestScore: Number(localStorage.getItem(BEST_SCORE_KEY) || 0),
@@ -128,8 +122,7 @@ const state = {
   missionsExpanded: false,
   nearestInteractable: null,
   activeCloseupInteractable: null,
-  lastEndSummary: null,
-  replayCountdown: 0
+  lastEndSummary: null
 };
 
 // Camera & Input state
@@ -283,13 +276,49 @@ function initMissions() {
   renderMissionsUI();
 }
 
+const SHORT_MISSION_LABELS = {
+  m_kick_3: '飛踢教訓',
+  m_chair_4: '折疊椅砸飛',
+  m_alcohol_3: '乾洗手滑倒',
+  m_nhis_5: '核刪單命中',
+  m_laser_4: '雷射點燃',
+  m_sprinkler: '觸發灑水器',
+  m_syringe_3: '針筒戳飛',
+  m_shout_4: '大吼震飛',
+  m_exec_2: '教訓主管',
+  m_resident_3: '教訓住院醫',
+  m_junior_3: '電爆學弟妹',
+  m_rude_2: '教訓奧客',
+  m_chatty_3: '打斷囉嗦病',
+  m_family_3: '請家屬冷靜',
+  m_drawer: '翻亂抽屜',
+  m_cabinet_2: '翻亂床旁櫃',
+  m_exec_chair: '抽走主管椅',
+  m_bed_raise_2: '病床升最高',
+  m_iv_push_2: '推點滴撞人',
+  m_cart_flip: '推倒病歷車',
+  m_smash_10: '報廢器材',
+  m_combo_8: '達成連鬧'
+};
+
+function getShortMissionText(m) {
+  return SHORT_MISSION_LABELS[m.id] || m.text.slice(0, 6);
+}
+
 function updateMissionCapsuleUI() {
   if (missionsCapsuleTextEl) {
-    const count = state.completedMissionsCount;
+    const nextMission = state.activeMissions.find((m) => !m.done);
+    const doneCount = state.activeMissions.filter((m) => m.done).length;
+    const totalCount = state.activeMissions.length || 3;
     const arrow = state.missionsExpanded ? '▴' : '▾';
-    missionsCapsuleTextEl.textContent = count <= 3
-      ? `任務 ${count}/3 ${arrow}`
-      : `任務 ${count}✓ ${arrow}`;
+    if (!nextMission) {
+      missionsCapsuleTextEl.textContent = state.missionsExpanded
+        ? `✅ 任務全滿 ${doneCount}/${totalCount} ${arrow}`
+        : `✅ 任務全滿 ${doneCount}/${totalCount}`;
+    } else {
+      const prog = `${Math.min(nextMission.progress, nextMission.goal)}/${nextMission.goal}`;
+      missionsCapsuleTextEl.textContent = `🎯 ${getShortMissionText(nextMission)} ${prog} (${doneCount}/${totalCount} ${arrow})`;
+    }
   }
   if (missionsToggleBtn) {
     missionsToggleBtn.setAttribute('aria-expanded', state.missionsExpanded ? 'true' : 'false');
@@ -409,10 +438,6 @@ function addScore(basePoints, label, pos) {
       triggerRampage();
     }
   }
-
-  if (replay) {
-    replay.markHighlight(pts, label, pos, state.elapsedTime);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -462,7 +487,6 @@ function resetWorldEntities() {
 
 function startMode(mode = 'timed') {
   if (sound) sound.unlock();
-  if (replay) replay.stopPlayback();
   if (closeup && closeup.isOpen()) closeup.close(false);
 
   state.mode = mode === 'free' ? 'free' : 'timed';
@@ -480,7 +504,6 @@ function startMode(mode = 'timed') {
   state.activeCloseupInteractable = null;
 
   resetWorldEntities();
-  replay.reset();
   initMissions();
   buildToolBar();
 
@@ -494,7 +517,6 @@ function startMode(mode = 'timed') {
 
   titleScreen.classList.add('hidden');
   endScreen.classList.add('hidden');
-  replayOverlay?.classList.add('hidden');
   pauseModal.classList.add('hidden');
   hud.classList.remove('hidden');
   if (sprinklerVignette) sprinklerVignette.classList.add('hidden');
@@ -520,12 +542,10 @@ function resumeGame() {
 }
 
 function backToTitle() {
-  if (replay) replay.stopPlayback();
   if (closeup && closeup.isOpen()) closeup.close(false);
   state.phase = 'title';
   hud.classList.add('hidden');
   pauseModal.classList.add('hidden');
-  replayOverlay?.classList.add('hidden');
   endScreen.classList.add('hidden');
   titleScreen.classList.remove('hidden');
   updateBestScoreUI();
@@ -565,27 +585,6 @@ function prepareEndSummaryData() {
   if (statMissionsEl) statMissionsEl.textContent = String(state.completedMissionsCount);
 }
 
-function enterReplayPhase(durationSec = 3.5) {
-  if (!state.lastEndSummary) {
-    prepareEndSummaryData();
-  }
-  state.phase = 'replay';
-  state.replayCountdown = durationSec;
-  hud.classList.add('hidden');
-  pauseModal.classList.add('hidden');
-  endScreen.classList.add('hidden');
-  replayOverlay?.classList.remove('hidden');
-
-  const pb = replay?.startPlayback();
-  if (replayBannerTextEl) {
-    const label = pb?.label ? `｜${pb.label}` : '';
-    replayBannerTextEl.textContent = `🎬 慢動作重播${label}`;
-  }
-  if (!pb?.active) {
-    showEndSummary();
-  }
-}
-
 function showEndSummary() {
   if (!state.lastEndSummary) {
     prepareEndSummaryData();
@@ -593,18 +592,14 @@ function showEndSummary() {
   state.phase = 'ended';
   hud.classList.add('hidden');
   pauseModal.classList.add('hidden');
-  replayOverlay?.classList.add('hidden');
   endScreen.classList.remove('hidden');
-  if (endReplayBanner) {
-    endReplayBanner.classList.remove('hidden');
-  }
 }
 
 function triggerEndScreen() {
-  if (state.phase === 'ended' || state.phase === 'replay') return;
+  if (state.phase === 'ended') return;
   if (closeup && closeup.isOpen()) closeup.close(false);
   prepareEndSummaryData();
-  enterReplayPhase(3.5);
+  showEndSummary();
 }
 
 // ---------------------------------------------------------------------------
@@ -659,14 +654,6 @@ function bindEvents() {
   btnPlayFree?.addEventListener('click', () => {
     sound?.playUiClick();
     startMode('free');
-  });
-  btnSkipReplay?.addEventListener('click', () => {
-    sound?.playUiClick();
-    showEndSummary();
-  });
-  btnRewatchReplay?.addEventListener('click', () => {
-    sound?.playUiClick();
-    enterReplayPhase(3.5);
   });
   btnDownloadCard?.addEventListener('click', () => {
     if (state.lastEndSummary) {
@@ -950,21 +937,24 @@ function updatePlayerMovement(dt) {
   smoothMoveVel.y += (targetVz - smoothMoveVel.y) * blend;
 
   const resolve = worldData?.resolveCircleCollision;
+  const resolveWc = people?.resolveWheelchairCollision ? (pos, r) => people.resolveWheelchairCollision(pos, r) : null;
   if (smoothMoveVel.lengthSq() > 0.002) {
     p.vel.set(smoothMoveVel.x, 0, smoothMoveVel.y);
-    if (resolve) {
+    if (resolve || resolveWc) {
       const dx = p.vel.x * dt;
       const dz = p.vel.z * dt;
       const prevX = p.pos.x;
       p.pos.x += dx;
-      resolve(p.pos, 0.38);
+      resolve?.(p.pos, 0.38);
+      resolveWc?.(p.pos, 0.38);
       if (Math.abs((p.pos.x - prevX) - dx) > 1e-4 && Math.abs(dx) > 1e-5) {
         smoothMoveVel.x = 0;
         p.vel.x = 0;
       }
       const prevZ = p.pos.z;
       p.pos.z += dz;
-      resolve(p.pos, 0.38);
+      resolve?.(p.pos, 0.38);
+      resolveWc?.(p.pos, 0.38);
       if (Math.abs((p.pos.z - prevZ) - dz) > 1e-4 && Math.abs(dz) > 1e-5) {
         smoothMoveVel.y = 0;
         p.vel.z = 0;
@@ -976,9 +966,8 @@ function updatePlayerMovement(dt) {
     p.pos.z = THREE.MathUtils.clamp(p.pos.z, WARD_BOUNDS.minZ + 0.65, WARD_BOUNDS.maxZ - 0.65);
   } else {
     p.vel.set(0, 0, 0);
-    if (resolve) {
-      resolve(p.pos, 0.38);
-    }
+    resolve?.(p.pos, 0.38);
+    resolveWc?.(p.pos, 0.38);
   }
 
   p.group.rotation.y = p.facing;
@@ -1135,18 +1124,7 @@ function animate(now) {
     return;
   }
 
-  if (state.phase === 'replay') {
-    replay?.updatePlayback(rawDt, people, worldData?.props, camera);
-    state.replayCountdown -= rawDt;
-    if (state.replayCountdown <= 0) {
-      showEndSummary();
-    }
-    renderer.render(scene, camera);
-    return;
-  }
-
   if (state.phase === 'ended') {
-    replay?.updatePlayback(rawDt, people, worldData?.props, camera);
     renderer.render(scene, camera);
     return;
   }
@@ -1204,7 +1182,6 @@ function animate(now) {
     checkBrokenProps();
     updateNearestInteractable();
     updateFollowCamera(rawDt);
-    replay?.recordFrame(dt, state.elapsedTime, people, worldData?.props);
   }
 
   renderer.render(scene, camera);
@@ -1235,7 +1212,6 @@ async function init() {
     camera.position.set(0, 3.3, 9.5);
 
     sound = new SoundManager();
-    replay = new ReplayManager();
     closeup = new CloseupMiniGame({
       modalEl: closeupModal,
       canvasEl: closeupCanvas,
@@ -1395,9 +1371,6 @@ window.__WARD_DEBUG__ = {
   triggerEndScreen: () => {
     triggerEndScreen();
   },
-  showReplayNow: () => {
-    enterReplayPhase(3.5);
-  },
   showEndSummaryNow: () => {
     showEndSummary();
   },
@@ -1535,7 +1508,89 @@ window.__WARD_DEBUG__ = {
       scale: fb.mesh.scale.x,
       rotX: fb.mesh.rotation.x,
       rotZ: fb.mesh.rotation.z
-    }))
+    })),
+  getWheelchairDebug: () =>
+    (people?.npcs || [])
+      .filter((n) => n.typeId === 'wheelchair_patient')
+      .map((n) => ({
+        id: n.id,
+        typeId: n.typeId,
+        inWheelchair: !!n.inWheelchair,
+        state: n.state,
+        patientY: Number(n.pos.y.toFixed(3)),
+        crawlMinY: n.crawlMinY === null || n.crawlMinY === undefined ? null : Number(n.crawlMinY.toFixed(3)),
+        wheelchairDetached: !!n.wheelchairDetached,
+        wheelchairMoved: Number((n.wheelchairMoved || 0).toFixed(3)),
+        crawlDistance: Number((n.crawlDistance || 0).toFixed(3))
+      })),
+  hitWheelchairPatient: (toolId = 'kick') => {
+    if (!people?.player || !people?.npcs?.length || !tools) return null;
+    const pPos = people.player.pos;
+    let target = null;
+    let bestDistSq = Infinity;
+    for (const npc of people.npcs) {
+      if (npc.typeId !== 'wheelchair_patient' || !npc.inWheelchair) continue;
+      const dx = npc.pos.x - pPos.x;
+      const dz = npc.pos.z - pPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        target = npc;
+      }
+    }
+    if (!target) return null;
+
+    const toolIdx = TOOLS.findIndex((t) => t.id === toolId);
+    if (toolIdx >= 0) {
+      selectTool(toolIdx);
+    }
+    tools.cooldownTimer = 0;
+
+    // Position player in front of the wheelchair patient and face them so real weapon hit fires cleanly
+    const dir = new THREE.Vector3().subVectors(target.pos, pPos).setY(0);
+    if (dir.lengthSq() < 0.0001) {
+      dir.set(0, 0, 1);
+    } else {
+      dir.normalize();
+    }
+    people.player.pos.set(target.pos.x - dir.x * 1.35, 0, target.pos.z - dir.z * 1.35);
+    people.player.facing = Math.atan2(dir.x, dir.z);
+    people.player.group.rotation.y = people.player.facing;
+    tools.executeAttack(people.player.pos, people.player.facing, state.isRampage);
+
+    return {
+      id: target.id,
+      typeId: target.typeId,
+      inWheelchair: !!target.inWheelchair,
+      state: target.state,
+      patientY: Number(target.pos.y.toFixed(3)),
+      crawlMinY: target.crawlMinY === null || target.crawlMinY === undefined ? null : Number(target.crawlMinY.toFixed(3)),
+      wheelchairDetached: !!target.wheelchairDetached,
+      wheelchairMoved: Number((target.wheelchairMoved || 0).toFixed(3)),
+      crawlDistance: Number((target.crawlDistance || 0).toFixed(3))
+    };
+  },
+  getTitleRanks: () => TITLES.map((t) => ({ minScore: t.minScore, title: t.title, sub: t.sub })),
+  hasReplayButton: () => {
+    const rewatchBtn = document.getElementById('btn-rewatch-replay');
+    const skipBtn = document.getElementById('btn-skip-replay');
+    const replayEl = document.getElementById('replay-overlay');
+    const isVisible = (el) => {
+      if (!el) return false;
+      if (el.classList.contains('hidden')) return false;
+      const st = window.getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden';
+    };
+    return Boolean(rewatchBtn || skipBtn || isVisible(replayEl));
+  },
+  getMissionCapsule: () => {
+    const rect = missionsToggleBtn ? missionsToggleBtn.getBoundingClientRect() : null;
+    return {
+      text: missionsCapsuleTextEl ? missionsCapsuleTextEl.textContent : '',
+      height: rect ? Math.round(rect.height) : 0,
+      collapsed: !state.missionsExpanded
+    };
+  }
 };
 
 init();

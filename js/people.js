@@ -359,8 +359,109 @@ const REACTION_STATES = new Set([
   'denial_kneel',
   'laser_blind',
   'syringe_hop_flee',
-  'megaphone_deafen'
+  'megaphone_deafen',
+  'wheelchair_crawl'
 ]);
+
+function createWheelchairMesh() {
+  const group = new THREE.Group();
+  const metalMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.72, roughness: 0.28 });
+  const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.55, roughness: 0.4 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.1 });
+  const cushionMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.75, metalness: 0.05 });
+
+  // Blue seat cushion & backrest
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.07, 0.44), cushionMat);
+  seat.position.set(0, 0.44, 0.02);
+  seat.castShadow = true;
+  seat.receiveShadow = true;
+  group.add(seat);
+
+  const backrest = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.07), cushionMat);
+  backrest.position.set(0, 0.70, -0.20);
+  backrest.castShadow = true;
+  group.add(backrest);
+
+  // Silver-gray metal frame: side rails, uprights, push handles, crossbars
+  const rearWheels = [];
+  const frontWheels = [];
+  [-0.25, 0.25].forEach((sideX) => {
+    const seatRail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.50, 8), metalMat);
+    seatRail.rotation.x = Math.PI / 2;
+    seatRail.position.set(sideX, 0.40, 0.03);
+    group.add(seatRail);
+
+    const backPost = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.66, 8), metalMat);
+    backPost.position.set(sideX, 0.67, -0.21);
+    group.add(backPost);
+
+    // Push handle at top back
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.13, 8), darkMetalMat);
+    handle.rotation.x = Math.PI / 2;
+    handle.position.set(sideX, 0.99, -0.28);
+    group.add(handle);
+
+    // Armrest support & padded armrest
+    const armFront = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.24, 8), metalMat);
+    armFront.position.set(sideX, 0.52, 0.18);
+    group.add(armFront);
+
+    const armTop = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.04, 0.38), darkMetalMat);
+    armTop.position.set(sideX, 0.64, -0.01);
+    group.add(armTop);
+
+    // Front leg & footrest support
+    const frontLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.36, 8), metalMat);
+    frontLeg.rotation.x = 0.28;
+    frontLeg.position.set(sideX, 0.26, 0.27);
+    group.add(frontLeg);
+
+    // Footrest plate
+    const footPlate = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 0.14), darkMetalMat);
+    footPlate.position.set(sideX * 0.65, 0.13, 0.35);
+    group.add(footPlate);
+
+    // Large rear wheel (radius 0.28)
+    const rearWheelGroup = new THREE.Group();
+    rearWheelGroup.position.set(sideX * 1.24, 0.28, -0.08);
+    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.026, 10, 24), tireMat);
+    tire.rotation.y = Math.PI / 2;
+    tire.castShadow = true;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.012, 8, 20), metalMat);
+    rim.rotation.y = Math.PI / 2;
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.06, 10), metalMat);
+    hub.rotation.z = Math.PI / 2;
+    rearWheelGroup.add(tire, rim, hub);
+    for (let s = 0; s < 4; s++) {
+      const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.48, 6), metalMat);
+      spoke.rotation.x = (s * Math.PI) / 4;
+      rearWheelGroup.add(spoke);
+    }
+    group.add(rearWheelGroup);
+    rearWheels.push(rearWheelGroup);
+
+    // Small front caster wheel (radius 0.085)
+    const frontWheelGroup = new THREE.Group();
+    frontWheelGroup.position.set(sideX, 0.085, 0.26);
+    const fTire = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.018, 8, 16), tireMat);
+    fTire.rotation.y = Math.PI / 2;
+    const fHub = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.036, 8), metalMat);
+    fHub.rotation.z = Math.PI / 2;
+    frontWheelGroup.add(fTire, fHub);
+    group.add(frontWheelGroup);
+    frontWheels.push(frontWheelGroup);
+  });
+
+  // Lower cross brace
+  const crossBar = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.48, 8), metalMat);
+  crossBar.rotation.z = Math.PI / 2;
+  crossBar.position.set(0, 0.25, -0.02);
+  group.add(crossBar);
+
+  group.userData.rearWheels = rearWheels;
+  group.userData.frontWheels = frontWheels;
+  return group;
+}
 
 const TOOL_TO_REACTION = {
   kick: 'kick_launch',
@@ -550,7 +651,9 @@ export class PeopleManager {
       { typeId: 'useless_resident', x: -0.8, z: -3.4, zone: { x: -0.8, z: -3.4 }, variant: { tint: 0x10b981, pattern: 'scrubs' } },
       { typeId: 'useless_resident', x: -6.8, z: -4.2, zone: { x: -6.8, z: -4.2 }, variant: { tint: 0x059669, pattern: 'scrubs' } },
       { typeId: 'fake_exec', x: -8.6, z: -5.0, avatarOverride: 'exec_m', zone: { x: -8.0, z: -4.5 }, variant: { tint: 0x1e293b, pattern: 'solid' } },
-      { typeId: 'fake_exec', x: 0.2, z: -6.2, avatarOverride: 'exec_f', zone: { x: 0.5, z: -5.5 }, variant: { tint: 0x475569, pattern: 'solid' } }
+      { typeId: 'fake_exec', x: 0.2, z: -6.2, avatarOverride: 'exec_f', zone: { x: 0.5, z: -5.5 }, variant: { tint: 0x475569, pattern: 'solid' } },
+      { typeId: 'wheelchair_patient', x: 4.5, z: -0.6, zone: { x: 4.8, z: -0.4 }, variant: { tint: 0x60a5fa, pattern: 'striped', hasMask: false, hasPhone: false } },
+      { typeId: 'wheelchair_patient', x: 7.2, z: 1.2, avatarOverride: 'patient_f', zone: { x: 6.4, z: 0.9 }, variant: { tint: 0xf472b6, pattern: 'solid', hasMask: true, hasPhone: false } }
     ];
 
     roster.forEach((cfg, idx) => {
@@ -559,6 +662,14 @@ export class PeopleManager {
       const avatar = cloneAvatar(avatarKey, cfg.typeId, cfg.variant);
       avatar.group.position.set(cfg.x, 0, cfg.z);
       this.scene.add(avatar.group);
+
+      const isWheelchair = cfg.typeId === 'wheelchair_patient';
+      let wheelchair = null;
+      if (isWheelchair) {
+        wheelchair = createWheelchairMesh();
+        wheelchair.position.set(cfg.x, 0, cfg.z);
+        this.scene.add(wheelchair);
+      }
 
       const bubbleEl = document.createElement('div');
       bubbleEl.className = 'speech-bubble hidden';
@@ -573,11 +684,11 @@ export class PeopleManager {
         shadow: this._createContactShadow(),
         pos: avatar.group.position,
         vel: new THREE.Vector3(),
-        facing: Math.random() * Math.PI * 2,
+        facing: isWheelchair ? (idx % 2 === 0 ? Math.PI / 2 : -Math.PI / 2) : Math.random() * Math.PI * 2,
         homeZone: new THREE.Vector3(cfg.zone.x, 0, cfg.zone.z),
         wanderTarget: new THREE.Vector3(cfg.x, 0, cfg.z),
         wanderTimer: 1 + Math.random() * 3,
-        state: 'idle',
+        state: isWheelchair ? 'wheelchair_sit' : 'idle',
         stateTimer: 0,
         reactionType: null,
         reactionElapsed: 0,
@@ -596,8 +707,23 @@ export class PeopleManager {
         speechPriority: 0,
         lastHitTool: '',
         recentHitLines: [],
-        animTime: Math.random() * 10
+        animTime: Math.random() * 10,
+        inWheelchair: isWheelchair,
+        wheelchair,
+        wheelchairState: isWheelchair ? {
+          vel: new THREE.Vector3(),
+          spinVel: 0,
+          slideTimer: 0,
+          detachPos: new THREE.Vector3(cfg.x, 0, cfg.z)
+        } : null,
+        wheelchairDetached: false,
+        wheelchairMoved: 0,
+        crawlMinY: null,
+        crawlDistance: 0
       };
+      if (wheelchair) {
+        wheelchair.rotation.y = npc.facing;
+      }
       this.npcs.push(npc);
 
       if (idx === 0 || idx === 4 || idx === 8) {
@@ -875,6 +1001,43 @@ export class PeopleManager {
       awayZ = 1;
     }
 
+    if (npc.inWheelchair) {
+      npc.inWheelchair = false;
+      npc.wheelchairDetached = true;
+      npc.wheelchairMoved = 0;
+      if (npc.wheelchair && npc.wheelchairState) {
+        npc.wheelchairState.detachPos.copy(npc.wheelchair.position);
+        const launchSpeed = 8.4;
+        const sideSign = Math.random() > 0.5 ? 1 : -1;
+        npc.wheelchairState.vel.set(
+          awayX * launchSpeed - awayZ * 1.4 * sideSign,
+          0,
+          awayZ * launchSpeed + awayX * 1.4 * sideSign
+        );
+        npc.wheelchairState.spinVel = sideSign * (8.5 + Math.random() * 4.5);
+        npc.wheelchairState.slideTimer = 2.8;
+      }
+      npc.pos.y = 0;
+      npc.vel.set(0, 0, 0);
+      npc.reactionType = 'wheelchair_crawl';
+      npc.state = 'wheelchair_crawl';
+      npc.stateTimer = 3.0;
+      npc.crawlMinY = 0;
+      npc.crawlDistance = 0;
+      npc.facing = Math.atan2(awayX, awayZ);
+      npc.slipCooldown = 2.5;
+      const crawlPool = npc.arch?.crawlLines || [];
+      const crawlLine = crawlPool.length > 0
+        ? crawlPool[Math.floor(Math.random() * crawlPool.length)]
+        : this.pickHitLine(npc, normalizedTool);
+      this.say(npc, crawlLine, 3.4, false, 3);
+      if (ignite) {
+        npc.ignited = true;
+        npc.igniteTimer = 5.5;
+      }
+      return;
+    }
+
     if (resolvedReaction === 'kick_launch') {
       // Anti-player-clipping: ensure initial knockback velocity strictly pushes away from player
       if (this.player) {
@@ -953,6 +1116,28 @@ export class PeopleManager {
       npc.ignited = true;
       npc.igniteTimer = 5.5;
     }
+  }
+
+  resolveWheelchairCollision(pos, radius = 0.38) {
+    for (const npc of this.npcs) {
+      if (!npc.inWheelchair) continue;
+      const minSep = radius + 0.52;
+      let dx = pos.x - npc.pos.x;
+      let dz = pos.z - npc.pos.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minSep * minSep) {
+        let dist = Math.sqrt(distSq);
+        if (dist < 0.0001) {
+          dx = 0;
+          dz = 1;
+          dist = 1;
+        }
+        const push = (minSep - dist) / dist;
+        pos.x += dx * push;
+        pos.z += dz * push;
+      }
+    }
+    return pos;
   }
 
   update(dt, camera, puddles = []) {
@@ -1162,6 +1347,37 @@ export class PeopleManager {
       if (npc.igniteTimer > 0) {
         npc.igniteTimer -= dt;
         if (npc.igniteTimer <= 0) npc.ignited = false;
+      }
+
+      // Detached empty wheelchair high-speed spin & slide
+      if (npc.wheelchairDetached && npc.wheelchair && npc.wheelchairState) {
+        const ws = npc.wheelchairState;
+        if (ws.slideTimer > 0) {
+          ws.slideTimer -= dt;
+          npc.wheelchair.position.addScaledVector(ws.vel, dt);
+          npc.wheelchair.rotation.y += ws.spinVel * dt;
+
+          const speed = ws.vel.length();
+          if (speed > 0.05) {
+            const wheelSpin = speed * dt * 3.5;
+            npc.wheelchair.userData.rearWheels?.forEach((w) => { w.rotation.x += wheelSpin; });
+            npc.wheelchair.userData.frontWheels?.forEach((w) => { w.rotation.x += wheelSpin * 2.5; });
+          }
+
+          if (this.worldData?.resolveCircleCollision) {
+            const prevX = npc.wheelchair.position.x;
+            const prevZ = npc.wheelchair.position.z;
+            this.worldData.resolveCircleCollision(npc.wheelchair.position, 0.45);
+            if (Math.abs(npc.wheelchair.position.x - prevX) > 0.002) ws.vel.x *= -0.5;
+            if (Math.abs(npc.wheelchair.position.z - prevZ) > 0.002) ws.vel.z *= -0.5;
+          }
+          npc.wheelchair.position.x = THREE.MathUtils.clamp(npc.wheelchair.position.x, WARD_BOUNDS.minX + 0.65, WARD_BOUNDS.maxX - 0.65);
+          npc.wheelchair.position.z = THREE.MathUtils.clamp(npc.wheelchair.position.z, WARD_BOUNDS.minZ + 0.65, WARD_BOUNDS.maxZ - 0.65);
+
+          ws.vel.multiplyScalar(Math.pow(0.28, dt));
+          ws.spinVel *= Math.pow(0.25, dt);
+          npc.wheelchairMoved = npc.wheelchair.position.distanceTo(ws.detachPos);
+        }
       }
 
       if (npc.isBedridden && npc.bedRef) {
@@ -1396,6 +1612,58 @@ export class PeopleManager {
           npc.state = 'run_flee';
           npc.stateTimer = 2.6;
         }
+      } else if (npc.state === 'wheelchair_sit') {
+        npc.wanderTimer -= dt;
+        if (npc.wanderTimer <= 0) {
+          npc.wanderTimer = 3.0 + Math.random() * 3.0;
+          npc.wanderTarget.set(
+            THREE.MathUtils.clamp(npc.homeZone.x + (Math.random() - 0.5) * 4.5, 1.2, 8.8),
+            0,
+            THREE.MathUtils.clamp(npc.homeZone.z + (Math.random() - 0.5) * 2.4, -2.0, 2.0)
+          );
+        }
+        const toTarget = new THREE.Vector3().subVectors(npc.wanderTarget, npc.pos);
+        toTarget.y = 0;
+        if (toTarget.length() > 0.25) {
+          toTarget.normalize();
+          const glideSpeed = 0.72;
+          npc.pos.addScaledVector(toTarget, glideSpeed * dt);
+          npc.facing = Math.atan2(toTarget.x, toTarget.z);
+          if (npc.wheelchair) {
+            const wheelSpin = glideSpeed * dt * 3.4;
+            npc.wheelchair.userData.rearWheels?.forEach((w) => { w.rotation.x += wheelSpin; });
+            npc.wheelchair.userData.frontWheels?.forEach((w) => { w.rotation.x += wheelSpin * 2.5; });
+          }
+        }
+        if (this.worldData?.resolveCircleCollision) {
+          this.worldData.resolveCircleCollision(npc.pos, 0.52);
+        }
+        if (npc.wheelchair) {
+          npc.wheelchair.position.copy(npc.pos);
+          npc.wheelchair.rotation.y = npc.facing;
+        }
+      } else if (npc.state === 'wheelchair_crawl') {
+        npc.stateTimer -= dt;
+        npc.reactionElapsed = (npc.reactionElapsed || 0) + dt;
+        npc.pos.y = 0;
+        const away = new THREE.Vector3().subVectors(npc.pos, playerPos).setY(0);
+        if (away.lengthSq() < 0.01) away.set(1, 0, 0);
+        away.normalize();
+        const prevX = npc.pos.x;
+        const prevZ = npc.pos.z;
+        npc.pos.addScaledVector(away, 2.3 * dt);
+        if (this.worldData?.resolveCircleCollision) {
+          this.worldData.resolveCircleCollision(npc.pos, 0.38);
+        }
+        npc.crawlDistance = (npc.crawlDistance || 0) + Math.hypot(npc.pos.x - prevX, npc.pos.z - prevZ);
+        npc.crawlMinY = npc.crawlMinY === null ? npc.pos.y : Math.min(npc.crawlMinY, npc.pos.y);
+        npc.facing = Math.atan2(away.x, away.z);
+        if (npc.stateTimer <= 0) {
+          npc.pos.y = 0;
+          npc.reactionType = null;
+          npc.state = 'run_flee';
+          npc.stateTimer = 3.2;
+        }
       } else if (npc.state === 'run_flee') {
         npc.stateTimer -= dt;
         const away = new THREE.Vector3().subVectors(npc.pos, playerPos);
@@ -1486,6 +1754,41 @@ export class PeopleManager {
       applyCharDelta(bones, rest, 'rUpperArm', 0.05, 0, -0.08);
       applyCharDelta(bones, rest, 'lForearm', -0.22, 0, 0);
       applyCharDelta(bones, rest, 'rForearm', -0.22, 0, 0);
+      return;
+    }
+
+    if (state === 'wheelchair_sit') {
+      lowerPelvis(bones, rest, 0.34);
+      const breath = Math.sin(t * 2.0) * 0.02;
+      applyCharDelta(bones, rest, 'spine', 0.06 + breath, 0, 0);
+      applyCharDelta(bones, rest, 'head', 0.04, Math.sin(t * 0.9) * 0.14, 0);
+      applyCharDelta(bones, rest, 'lThigh', -1.48, 0.08, 0);
+      applyCharDelta(bones, rest, 'rThigh', -1.48, -0.08, 0);
+      applyCharDelta(bones, rest, 'lCalf', 1.45, 0, 0);
+      applyCharDelta(bones, rest, 'rCalf', 1.45, 0, 0);
+      applyCharDelta(bones, rest, 'lUpperArm', -0.45, 0, 0.08);
+      applyCharDelta(bones, rest, 'rUpperArm', -0.45, 0, -0.08);
+      applyCharDelta(bones, rest, 'lForearm', -0.65, 0, 0);
+      applyCharDelta(bones, rest, 'rForearm', -0.65, 0, 0);
+      return;
+    }
+
+    if (state === 'wheelchair_crawl') {
+      lowerPelvis(bones, rest, 0.56);
+      const crawlCycle = t * 11.5;
+      const limbSwing = Math.sin(crawlCycle) * 0.42;
+      applyCharDelta(bones, rest, 'pelvis', 1.25, Math.cos(crawlCycle) * 0.08, 0);
+      applyCharDelta(bones, rest, 'spine', 0.15, 0, 0);
+      applyCharDelta(bones, rest, 'spine1', 0.10, 0, 0);
+      applyCharDelta(bones, rest, 'head', -0.85, Math.sin(t * 6.0) * 0.18, 0);
+      applyCharDelta(bones, rest, 'lThigh', -1.25 + limbSwing, 0.08, 0);
+      applyCharDelta(bones, rest, 'rThigh', -1.25 - limbSwing, -0.08, 0);
+      applyCharDelta(bones, rest, 'lCalf', 1.45, 0, 0);
+      applyCharDelta(bones, rest, 'rCalf', 1.45, 0, 0);
+      applyCharDelta(bones, rest, 'lUpperArm', -1.35 - limbSwing, 0, -0.1);
+      applyCharDelta(bones, rest, 'rUpperArm', -1.35 + limbSwing, 0, 0.1);
+      applyCharDelta(bones, rest, 'lForearm', -0.20, 0, 0);
+      applyCharDelta(bones, rest, 'rForearm', -0.20, 0, 0);
       return;
     }
 
@@ -1992,7 +2295,7 @@ export class PeopleManager {
     const maxVisible = isMobile ? 1 : 2;
     const now = performance.now();
 
-    const minTop = 62;
+    const minTop = isMobile ? 84 : 82;
     const maxBottom = isMobile ? viewportH - 155 : viewportH - 145;
     const minLeft = 18;
     const maxRight = viewportW - 18;
@@ -2093,10 +2396,10 @@ export class PeopleManager {
         }
       }
 
-      // Top-left HUD exclusion zone (slim top bar + collapsed mission capsule)
-      if (x - halfW < 130 && y - bh < 96) {
-        const pushedDownY = 98 + bh;
-        const pushedRightX = 134 + halfW;
+      // Top-left HUD exclusion zone (slim top bar + single-line mission capsule)
+      if (x - halfW < 235 && y - bh < 84) {
+        const pushedDownY = 86 + bh;
+        const pushedRightX = 238 + halfW;
         if (pushedDownY <= maxBottom) {
           y = pushedDownY;
         } else if (pushedRightX <= maxRight - halfW) {
