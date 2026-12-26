@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>今天不查房了 — Ward Meltdown</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A9%BA%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 3D Canvas Host -->
+  <div id="game-container"></div>
+
+  <!-- Loading Overlay -->
+  <div id="loading-screen" class="overlay active">
+    <div class="loading-card">
+      <div class="loading-badge">8F INTERNAL MEDICINE WARD</div>
+      <h1 class="loading-title">今天不查房了</h1>
+      <p class="loading-sub">正在準備 8F 病房病歷車、點滴架與 Harrison 內科學…</p>
+      <div class="progress-track">
+        <div id="loading-bar" class="progress-fill"></div>
+      </div>
+      <div id="loading-text" class="loading-status">載入資源中 0%</div>
+    </div>
+  </div>
+
+  <!-- Title Screen (Unblurred live 3D 8F ward behind floating glass cards) -->
+  <div id="title-screen" class="overlay title-overlay hidden">
+    <div class="title-card">
+      <div class="title-tag">3D 8F 病房舒壓物理大亂鬥</div>
+      <h1 class="game-title">《今天不查房了》</h1>
+      <div class="game-subtitle">8F 內科病房大爆走</div>
+      <p class="game-quote">「今天的房，不查了。」</p>
+
+      <div class="best-record-pill">
+        <span class="best-label">本院最高震驚紀錄</span>
+        <span id="title-best-score" class="best-value">$0</span>
+      </div>
+
+      <div class="mode-buttons">
+        <button id="btn-start-timed" class="btn-primary">
+          <span class="btn-title">2 分鐘大查房</span>
+          <span class="btn-desc">限時計分・衝刺暴走・解鎖強化道具</span>
+        </button>
+        <button id="btn-start-free" class="btn-secondary">
+          <span class="btn-title">自由亂鬧</span>
+          <span class="btn-desc">無時間限制・全病房隨意拆・徹底舒壓</span>
+        </button>
+      </div>
+
+      <div class="controls-hint">
+        <div class="hint-row"><span>移動</span><b>WASD / 方向鍵</b>（手機使用左下搖桿）</div>
+        <div class="hint-row"><span>攻擊 / 揮擊</span><b>空白鍵 / 左鍵</b>（或右下角大按鈕）</div>
+        <div class="hint-row"><span>切換道具</span><b>數字鍵 1–7 / 滾輪</b></div>
+        <div class="hint-row"><span>現場惡搞互動</span><b>E 鍵</b>（靠近抽屜、病床、點滴架、主管椅）</div>
+      </div>
+
+      <div class="disclaimer">純屬虛構，無血腥畫面，請善待醫護人員與病人。</div>
+    </div>
+  </div>
+
+  <!-- In-Game HUD -->
+  <div id="hud" class="hidden">
+    <!-- Vignettes -->
+    <div id="rampage-vignette" class="vignette rampage hidden"></div>
+    <div id="sprinkler-vignette" class="vignette sprinkler hidden"></div>
+
+    <!-- Projected 3D Overlays -->
+    <div id="bubble-layer"></div>
+    <div id="popup-layer"></div>
+
+    <!-- Top Left: Score, Stress & Missions -->
+    <div class="hud-top-left">
+      <div class="hud-pill score-pill">
+        <div class="pill-label">累計損失 / 震驚值</div>
+        <div id="hud-score" class="score-value">$0</div>
+      </div>
+
+      <div id="stress-panel" class="hud-pill stress-pill">
+        <div class="stress-header">
+          <span class="pill-label">主治醫師壓力值</span>
+          <span id="stress-pct" class="stress-pct">100%</span>
+        </div>
+        <div class="stress-track">
+          <div id="stress-bar" class="stress-fill"></div>
+        </div>
+        <div id="rampage-label" class="rampage-status hidden">主治暴走中 威力加倍</div>
+      </div>
+
+      <div class="missions-panel">
+        <div class="missions-title">今日不查房任務</div>
+        <div id="missions-list" class="missions-list"></div>
+      </div>
+    </div>
+
+    <!-- Top Right: Timer & System Controls -->
+    <div class="hud-top-right">
+      <div class="hud-pill timer-pill">
+        <div class="pill-label">查房倒數</div>
+        <div id="hud-timer" class="timer-value">2:00</div>
+      </div>
+      <button id="btn-mute" class="hud-icon-btn" title="靜音 / 開啟音效" aria-label="靜音">🔊</button>
+      <button id="btn-pause" class="hud-icon-btn" title="暫停" aria-label="暫停">⏸</button>
+    </div>
+
+    <!-- Mid Left: Combo, Toasts & Rampage Banner -->
+    <div class="hud-mid-left">
+      <div id="combo-badge" class="combo-badge hidden">
+        <span id="combo-count" class="combo-num">0</span>
+        <span class="combo-text">連鬧</span>
+      </div>
+      <div id="rampage-banner" class="rampage-banner hidden">
+        🔥 壓力爆表！主治暴走中 威力加倍 🔥
+      </div>
+      <div id="toast-area" class="toast-area"></div>
+    </div>
+
+    <!-- Bottom Center: 7-Tool Hotbar -->
+    <div id="tool-bar" class="tool-bar"></div>
+
+    <!-- Bottom Right: Context Action & Primary Attack -->
+    <div class="hud-bottom-right">
+      <button id="context-btn" class="context-btn hidden">
+        <span class="context-key">E</span>
+        <span id="context-label" class="context-text">互動</span>
+      </button>
+      <button id="attack-btn" class="attack-btn" aria-label="攻擊">
+        <span id="attack-icon" class="attack-icon">🦵</span>
+        <span id="attack-verb" class="attack-verb">踹！</span>
+      </button>
+    </div>
+
+    <!-- Mobile Virtual Joystick -->
+    <div id="joystick-zone" class="joystick-zone">
+      <div id="joystick-base" class="joystick-base">
+        <div id="joystick-stick" class="joystick-stick"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Close-up Swipe Mini-Game Modal -->
+  <div id="closeup-modal" class="modal hidden">
+    <div class="modal-card closeup-card">
+      <div class="closeup-header">
+        <div>
+          <h2 id="closeup-title" class="closeup-title">翻亂護理站抽屜</h2>
+          <p id="closeup-desc" class="closeup-desc">用滑鼠或手指快速左右掃動，把東西通通撥出來！</p>
+        </div>
+        <button id="closeup-close" class="btn-close" aria-label="關閉">✕</button>
+      </div>
+      <div class="closeup-progress-row">
+        <span>翻亂進度</span>
+        <span id="closeup-progress" class="closeup-count">0 / 8</span>
+      </div>
+      <canvas id="closeup-canvas" width="520" height="320"></canvas>
+    </div>
+  </div>
+
+  <!-- Pause Modal -->
+  <div id="pause-modal" class="modal hidden">
+    <div class="modal-card pause-card">
+      <h2>暫停喘口氣</h2>
+      <p class="pause-sub">8F 護理站暫時凍結中，病人還在走廊上。</p>
+      <div class="modal-actions">
+        <button id="btn-resume" class="btn-primary">繼續大鬧</button>
+        <button id="btn-restart" class="btn-secondary">重新開始</button>
+        <button id="btn-back-title" class="btn-ghost">回到主畫面</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Screen Unblurred Slow-Mo Replay Overlay -->
+  <div id="replay-overlay" class="replay-overlay hidden">
+    <div class="replay-top-bar">
+      <div class="replay-pill">
+        <span class="replay-dot">●</span>
+        <span id="replay-banner-text">🎬 慢動作重播｜本局最爽一擊</span>
+      </div>
+      <button id="btn-skip-replay" class="btn-skip-replay">跳過重播 ⏭</button>
+    </div>
+  </div>
+
+  <!-- End Screen -->
+  <div id="end-screen" class="overlay end-overlay hidden">
+    <div class="end-card">
+      <div id="end-replay-banner" class="replay-banner">🎬 8F 病房結算完成</div>
+      <div class="end-badge">今日 8F 病房查房結算報告</div>
+      <h2 id="end-title" class="end-title">護理站傳奇暴走王</h2>
+      <p id="end-subtitle" class="end-subtitle">院方決定明天直接放你一天假。</p>
+
+      <div id="end-new-record" class="new-record-badge hidden">🏆 刷新本院最高紀錄！</div>
+
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">總損失／震驚值</div>
+          <div id="stat-score" class="stat-val accent">$0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">教訓人數</div>
+          <div id="stat-people" class="stat-val">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">徹底報廢件數</div>
+          <div id="stat-props" class="stat-val">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">完成任務數</div>
+          <div id="stat-missions" class="stat-val">0</div>
+        </div>
+      </div>
+
+      <div class="end-actions">
+        <button id="btn-rewatch-replay" class="btn-secondary">🎬 重看最爽一擊</button>
+        <button id="btn-download-card" class="btn-secondary">📸 做成績圖</button>
+        <button id="btn-play-again" class="btn-primary">再鬧一場</button>
+        <button id="btn-play-free" class="btn-ghost">自由亂鬧</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/game.js"></script>
+</body>
+</html>
